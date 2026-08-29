@@ -108,7 +108,8 @@ KnowledgeSession::KnowledgeSession(QString knowledgeProvider, QString editorProv
     const QFileDevice::Permissions privateDirectory = QFileDevice::ReadOwner
         | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     if (planDirectory_.isValid())
-        QFile::setPermissions(planDirectory_.path(), privateDirectory);
+        planDirectorySafe_ = QFile::setPermissions(planDirectory_.path(),
+                                                    privateDirectory);
     if (derivedDirectory_.isValid())
         derivedDirectorySafe_ = QFile::setPermissions(derivedDirectory_.path(),
                                                        privateDirectory);
@@ -130,6 +131,11 @@ bool KnowledgeSession::conflicted() const { return conflicted_; }
 bool KnowledgeSession::canUndo() const { return !busy_ && !conflicted_ && undoDepth_ > 0; }
 bool KnowledgeSession::canRedo() const { return !busy_ && !conflicted_ && redoDepth_ > 0; }
 bool KnowledgeSession::canSave() const { return !busy_ && !conflicted_ && dirty_; }
+bool KnowledgeSession::canCreate() const {
+    return !busy_ && !dirty_ && !conflicted_ && !searchRunning_
+        && !vaultPath_.isEmpty() && validSha256(vaultSha256_)
+        && planDirectorySafe_;
+}
 bool KnowledgeSession::canOpenGraph() const {
     return !busy_ && !dirty_ && !conflicted_ && !currentNoteId_.isEmpty()
         && derivedDirectorySafe_;
@@ -164,6 +170,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
         return;
     }
     vaultPath_ = QDir::cleanPath(information.absoluteFilePath());
+    vaultSha256_.clear();
     currentNoteId_.clear();
     displayText_.clear();
     baseRaw_.clear();
@@ -175,6 +182,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
     ++watchRevision_;
     ++graphRevision_;
     ++previewRevision_;
+    ++createRevision_;
     clearSearch();
     previewPending_ = false;
     initialAwaitingPreview_ = false;
@@ -204,8 +212,10 @@ void KnowledgeSession::loadNotes(const QString &preferredNote, bool initial) {
         QVector<NoteModel::Record> records;
         QString vaultSha;
         if (!reason.isEmpty() || exitCode != 0
-            || !parseNotes(object, &records, &vaultSha) || records.isEmpty()) {
+            || !parseNotes(object, &records, &vaultSha)) {
+            vaultSha256_.clear();
             setStatus(QStringLiteral("synapse.knowledge.status.contract-error"));
+            emit stateChanged();
             if (initial && !initialSignalled_) {
                 initialSignalled_ = true;
                 emit initialLoadFinished(false);
@@ -218,6 +228,35 @@ void KnowledgeSession::loadNotes(const QString &preferredNote, bool initial) {
         setStatus(QStringLiteral("synapse.knowledge.status.notes"),
                   QString::number(notes_.rowCount()));
         emit notesChanged();
+        if (notes_.rowCount() == 0) {
+            ++watchRevision_;
+            currentNoteId_.clear();
+            currentTitle_.clear();
+            currentStatus_.clear();
+            baseRaw_.clear();
+            currentRaw_.clear();
+            baseSha256_.clear();
+            currentSha256_.clear();
+            displayText_.clear();
+            operations_ = QJsonArray();
+            undoDepth_ = 0;
+            redoDepth_ = 0;
+            dirty_ = false;
+            conflicted_ = false;
+            backlinks_.replace({});
+            preview_ = DocumentPreview();
+            previewAvailable_ = false;
+            initialAwaitingPreview_ = false;
+            emit documentChanged(QString());
+            emit previewChanged();
+            emit stateChanged();
+            if (initial && !initialSignalled_) {
+                initialSignalled_ = true;
+                emit initialLoadFinished(true);
+            }
+            emit operationFinished(true);
+            return;
+        }
         QString selected = preferredNote;
         if (notes_.rowForId(selected) < 0) selected = notes_.recordAt(0)->id;
         loadDocument(selected, initial);
@@ -335,6 +374,7 @@ void KnowledgeSession::runPendingSearch() {
     const quint64 revision = searchRevision_;
     searchRunning_ = true;
     searchPending_ = false;
+    emit stateChanged();
     setStatus(QStringLiteral("synapse.knowledge.status.searching"));
     runJson(knowledgeProvider_, {QStringLiteral("search"), vaultPath_, expectedQuery,
             QStringLiteral("--limit"), QString::number(kMaximumSearchResults),
@@ -343,6 +383,7 @@ void KnowledgeSession::runPendingSearch() {
             [this, revision, expectedQuery](int exitCode, const QJsonObject &object,
                                             const QString &reason) {
         searchRunning_ = false;
+        emit stateChanged();
         if (revision != searchRevision_) {
             if (searchPending_) runPendingSearch();
             return;
@@ -1206,13 +1247,111 @@ void KnowledgeSession::save() {
     runPlan(PlanAction::Save);
 }
 
+bool KnowledgeSession::writeCreateContent(const QByteArray &content,
+                                          QString *pathOut) {
+    if (!pathOut || !planDirectorySafe_ || content.size() > kMaximumSourceBytes)
+        return false;
+    const QString path = planDirectory_.filePath(
+        QStringLiteral("create-%1.md").arg(createRevision_));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        || file.write(content) != content.size()) {
+        file.close();
+        file.remove();
+        return false;
+    }
+    file.close();
+    *pathOut = path;
+    return true;
+}
+
+bool KnowledgeSession::parseCreate(const QJsonObject &object,
+                                   const QString &expectedId,
+                                   const QByteArray &expectedContent) const {
+    if (!exactKeys(object, {QStringLiteral("schema"), QStringLiteral("noteId"),
+            QStringLiteral("sourceSha256"), QStringLiteral("sourceBytes"),
+            QStringLiteral("mode"), QStringLiteral("created")})) return false;
+    QString schema;
+    QString noteId;
+    QString sourceSha;
+    qint64 sourceBytes = 0;
+    qint64 mode = 0;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.editor.create/v1")
+        || !boundedString(object, QStringLiteral("noteId"),
+                          kMaximumPathBytes - 1, &noteId)
+        || noteId != expectedId || !validRelativeId(noteId)
+        || !boundedString(object, QStringLiteral("sourceSha256"), 64,
+                          &sourceSha)
+        || !validSha256(sourceSha)
+        || !boundedInteger(object, QStringLiteral("sourceBytes"), 0,
+                           kMaximumSourceBytes, &sourceBytes)
+        || sourceBytes != expectedContent.size()
+        || !boundedInteger(object, QStringLiteral("mode"), 384, 384, &mode)
+        || !object.value(QStringLiteral("created")).isBool()
+        || !object.value(QStringLiteral("created")).toBool()) return false;
+    return QString::fromLatin1(QCryptographicHash::hash(
+        expectedContent, QCryptographicHash::Sha256).toHex()) == sourceSha;
+}
+
+void KnowledgeSession::createNote(const QString &id,
+                                  const QString &initialText) {
+    if (!canCreate() || !validRelativeId(id)
+        || !validEditorText(initialText, kMaximumSourceBytes)) {
+        setStatus(QStringLiteral("synapse.knowledge.status.create-invalid"));
+        emit noteCreated(false, id);
+        return;
+    }
+    const QByteArray content = initialText.toUtf8();
+    const quint64 revision = ++createRevision_;
+    QString contentPath;
+    if (!writeCreateContent(content, &contentPath)) {
+        setStatus(QStringLiteral("synapse.knowledge.status.create-error"));
+        emit noteCreated(false, id);
+        return;
+    }
+    setStatus(QStringLiteral("synapse.knowledge.status.creating"));
+    runJson(editorProvider_, {QStringLiteral("create"), vaultPath_, id,
+            QStringLiteral("--content-file"), contentPath,
+            QStringLiteral("--write"), QStringLiteral("--format"),
+            QStringLiteral("json")}, 64 * 1024, 30000,
+            [this, revision, id, content, contentPath](
+                int exitCode, const QJsonObject &object, const QString &reason) {
+        QFile::remove(contentPath);
+        if (revision != createRevision_) return;
+        if (exitCode == 3) {
+            setStatus(QStringLiteral("synapse.knowledge.status.create-conflict"));
+            emit noteCreated(false, id);
+            return;
+        }
+        const bool valid = reason.isEmpty() && exitCode == 0
+            && parseCreate(object, id, content);
+        if (!valid) {
+            const bool definitelyNotStarted = reason
+                == QStringLiteral("start-failed");
+            setStatus(definitelyNotStarted
+                ? QStringLiteral("synapse.knowledge.status.create-error")
+                : QStringLiteral("synapse.knowledge.status.create-uncertain"));
+            emit noteCreated(false, id);
+            if (!definitelyNotStarted)
+                refreshIndexAfterMutation(currentNoteId_);
+            return;
+        }
+        clearSearch();
+        setStatus(QStringLiteral("synapse.knowledge.status.created"), id);
+        emit noteCreated(true, id);
+        refreshIndexAfterMutation(id);
+    });
+}
+
 void KnowledgeSession::reload() {
     if (currentNoteId_.isEmpty() || busy_) return;
     loadNotes(currentNoteId_, false);
 }
 
 bool KnowledgeSession::writePlanFile(QString *pathOut) {
-    if (!planDirectory_.isValid() || operations_.isEmpty()
+    if (!planDirectorySafe_ || operations_.isEmpty()
         || operations_.size() > kMaximumOperations) return false;
     QJsonObject plan;
     plan.insert(QStringLiteral("schema"), QStringLiteral("synapse.editor.plan/v1"));
@@ -1307,7 +1446,7 @@ void KnowledgeSession::runPlan(PlanAction action) {
             conflicted_ = false;
             setStatus(QStringLiteral("synapse.knowledge.status.saved"));
             startWatcher();
-            refreshIndexAfterSave();
+            refreshIndexAfterMutation(currentNoteId_);
         } else if (conflicted_) {
             setStatus(QStringLiteral("synapse.knowledge.status.external-conflict"));
         } else {
@@ -1408,8 +1547,7 @@ bool KnowledgeSession::parseResult(const QJsonObject &object, bool expectWrite,
     return true;
 }
 
-void KnowledgeSession::refreshIndexAfterSave() {
-    const QString retainedNote = currentNoteId_;
+void KnowledgeSession::refreshIndexAfterMutation(const QString &retainedNote) {
     runJson(knowledgeProvider_, {QStringLiteral("index"), vaultPath_,
             QStringLiteral("--allow-invalid"), QStringLiteral("--format"),
             QStringLiteral("json")}, 1024 * 1024, 120000,
@@ -1534,14 +1672,21 @@ QString KnowledgeSession::sourcePath(const QString &id) const {
 }
 
 bool KnowledgeSession::validRelativeId(const QString &id) {
+    const QByteArray encoded = id.toUtf8();
     if (id.isEmpty() || id.startsWith(QLatin1Char('/')) || id.contains(QChar::Null)
-        || id.toUtf8().size() >= kMaximumPathBytes) return false;
+        || encoded.size() >= kMaximumPathBytes || QString::fromUtf8(encoded) != id)
+        return false;
+    for (const QChar character : id) {
+        const ushort value = character.unicode();
+        if (value < 0x20U || value == 0x7fU) return false;
+    }
     const QStringList parts = id.split(QLatin1Char('/'), Qt::KeepEmptyParts);
-    if (parts.isEmpty()) return false;
+    if (parts.isEmpty() || parts.size() > 64) return false;
     for (const QString &part : parts)
-        if (part.isEmpty() || part == QStringLiteral(".")
+        if (part.isEmpty() || part.startsWith(QLatin1Char('.'))
             || part == QStringLiteral("..")) return false;
-    return id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive);
+    return parts.last().size() > 3
+        && parts.last().endsWith(QStringLiteral(".md"), Qt::CaseInsensitive);
 }
 
 bool KnowledgeSession::validSha256(const QString &value) {

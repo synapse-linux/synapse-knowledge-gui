@@ -11,6 +11,7 @@
 #include <QComboBox>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
@@ -63,6 +64,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
 
     QToolBar *toolbar = addToolBar(QStringLiteral("main"));
     toolbar->setMovable(false);
+    newAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileIcon),
+                                    QString());
     saveAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),
                                      QString());
     undoAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_ArrowBack), QString());
@@ -70,11 +73,13 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     reloadAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_BrowserReload), QString());
     graphAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),
                                       QString());
+    newAction_->setObjectName(QStringLiteral("newNoteAction"));
     saveAction_->setObjectName(QStringLiteral("saveAction"));
     undoAction_->setObjectName(QStringLiteral("undoAction"));
     redoAction_->setObjectName(QStringLiteral("redoAction"));
     reloadAction_->setObjectName(QStringLiteral("reloadAction"));
     graphAction_->setObjectName(QStringLiteral("graphAction"));
+    newAction_->setShortcut(QKeySequence::New);
     saveAction_->setShortcut(QKeySequence::Save);
     undoAction_->setShortcut(QKeySequence::Undo);
     redoAction_->setShortcut(QKeySequence::Redo);
@@ -195,6 +200,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     connect(editTimer_, &QTimer::timeout, this, [this]() {
         session_->stageDisplayText(editor_->toPlainText());
     });
+    connect(newAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptCreateNote);
     connect(saveAction_, &QAction::triggered, this, [this]() {
         if (hasPendingEdit()) {
             editTimer_->stop();
@@ -265,6 +272,22 @@ void KnowledgeWindow::closeEvent(QCloseEvent *event) {
 bool KnowledgeWindow::hasPendingEdit() const {
     return !applyingDocument_ && !session_->currentNoteId().isEmpty()
         && editor_->toPlainText() != session_->displayText();
+}
+
+void KnowledgeWindow::promptCreateNote() {
+    if (!session_->canCreate() || hasPendingEdit()) return;
+    bool accepted = false;
+    QString id = QInputDialog::getText(
+        this, localization_->text("synapse.knowledge.prompt.create.title"),
+        localization_->text("synapse.knowledge.prompt.create.label"),
+        QLineEdit::Normal, QString(), &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        id += QStringLiteral(".md");
+    QString title = id.section(QLatin1Char('/'), -1);
+    title.chop(3);
+    const QString initial = QStringLiteral("# ") + title + QStringLiteral("\n\n");
+    session_->createNote(id, initial);
 }
 
 bool KnowledgeWindow::confirmDiscard() {
@@ -388,6 +411,7 @@ void KnowledgeWindow::updateState() {
     editor_->setReadOnly(session_->busy() || session_->conflicted()
                          || session_->currentNoteId().isEmpty());
     const bool pending = hasPendingEdit();
+    newAction_->setEnabled(session_->canCreate() && !pending);
     saveAction_->setEnabled(session_->canSave()
         || (!session_->busy() && !session_->conflicted() && pending));
     undoAction_->setEnabled(!pending && session_->canUndo());
@@ -423,6 +447,7 @@ void KnowledgeWindow::retranslate() {
     notesLabel_->setText(localization_->text("synapse.knowledge.notes.label"));
     search_->setPlaceholderText(localization_->text("synapse.knowledge.search.placeholder"));
     backlinksLabel_->setText(localization_->text("synapse.knowledge.backlinks.label"));
+    newAction_->setText(localization_->text("synapse.knowledge.action.new"));
     saveAction_->setText(localization_->text("synapse.knowledge.action.save"));
     undoAction_->setText(localization_->text("synapse.knowledge.action.undo"));
     redoAction_->setText(localization_->text("synapse.knowledge.action.redo"));
@@ -437,6 +462,7 @@ void KnowledgeWindow::retranslate() {
     search_->setAccessibleName(localization_->text("synapse.knowledge.search.placeholder"));
     editor_->setAccessibleName(localization_->text("synapse.knowledge.source.label"));
     preview_->setAccessibleName(localization_->text("synapse.knowledge.preview.label"));
+    newAction_->setToolTip(localization_->text("synapse.knowledge.action.new"));
     graphAction_->setToolTip(localization_->text("synapse.knowledge.action.graph"));
     backlinks_->setAccessibleName(localization_->text("synapse.knowledge.backlinks.label"));
     localeBox_->setAccessibleName(localization_->text("synapse.knowledge.locale.label"));

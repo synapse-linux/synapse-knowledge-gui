@@ -3,7 +3,7 @@
 ```text
 synapse-knowledge ── notes / search / backlinks / graph ─┐
 synapse-doc ─────── source-ranged presentation ├─► Synapse Knowledge GUI
-synapse-editor ───── document / plan / watch ───┤          │
+synapse-editor ─ document / plan / create / watch ┤          │
 synapse-chart ────── validated view receipt ────┘          ▼
                                                    native Qt 6 widgets
 ```
@@ -28,6 +28,14 @@ argument to Synapse Knowledge. The client validates the echoed query, vault
 identity, counts, result ranks, note source identities and UTF-8 snippet/match
 ranges. It renders snippets only as plain model text; it never opens a search
 cache, executes FTS syntax or treats snippet content as rich text.
+
+New-note interaction supplies only a non-hidden relative `.md` identity and bounded initial
+UTF-8 bytes. The client writes those bytes to its private temporary directory and
+passes that path to Synapse Editor with explicit `--write`. Only an exact
+`create/v1` receipt matching the requested identity, byte count, SHA-256, private
+mode and `created=true` can trigger index refresh and navigation. A malformed or
+ambiguous post-write response is never retried; the disposable inventory is
+reconciled while the result remains failed.
 
 Machine contracts use relative note IDs and never disclose the vault root.
 Unknown schema majors, fields, enums, ranges, hashes or aggregate counts fail

@@ -30,10 +30,18 @@ formatting. Targets are not activated as anchors or rich-text tooltips.
 
 ## Synapse Editor
 
-The client consumes `synapse.editor.document/v1`, `plan/v1`, `result/v1` and
-`watch/v1`. Raw source bytes remain authoritative. A mutation requires explicit
-user save, an exact base hash and a verified post-write receipt. An ambiguous
-post-write result becomes a conflict rather than a retry.
+The client consumes `synapse.editor.document/v1`, `plan/v1`, `result/v1`,
+`create/v1` and `watch/v1`. Raw source bytes remain authoritative. A mutation
+requires explicit user action and a verified post-write receipt. Existing note
+writes additionally require an exact base hash.
+
+For creation the client requires exactly `schema`, `noteId`, `sourceSha256`,
+`sourceBytes`, `mode` and `created`. The echoed ID must equal the requested safe
+non-hidden relative `.md` identity; hash and byte count must equal the private initial
+content; `mode` must be decimal `384` (`0600`); and `created` must be true. A
+typed conflict is not retried. Every other ambiguous post-write outcome fails
+closed and triggers inventory reconciliation without assuming that no file was
+published.
 
 ## Synapse Chart
 

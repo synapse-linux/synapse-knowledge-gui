@@ -12,7 +12,7 @@
 #include <QTimer>
 
 #ifndef SYNAPSE_KNOWLEDGE_GUI_VERSION
-#define SYNAPSE_KNOWLEDGE_GUI_VERSION "0.1.0-alpha.2"
+#define SYNAPSE_KNOWLEDGE_GUI_VERSION "0.1.0-alpha.3"
 #endif
 
 namespace {

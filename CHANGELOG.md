@@ -1,6 +1,19 @@
 # Changelog
 
-## 0.1.0-alpha.2 - Unreleased
+## 0.1.0-alpha.3 - Unreleased
+
+- Add an explicit New Note action backed only by
+  `synapse.editor.create/v1` and private initial-content temporaries.
+- Validate non-hidden relative `.md` identity, exact initial hash/size, private mode and
+  exclusive publication before refreshing Knowledge and opening the new note.
+- Keep existing paths untouched on typed create conflicts and never retry an
+  ambiguous post-write result.
+- Reconcile the disposable inventory after malformed or otherwise uncertain
+  create receipts without granting Qt write authority.
+- Preserve saved-vault search, lossless edit, semantic preview and graph
+  delegation after creation.
+
+## 0.1.0-alpha.2
 
 - Consume exact `synapse.knowledge.search/v1` results from the separate C17
   provider after a bounded 300 ms desktop debounce.

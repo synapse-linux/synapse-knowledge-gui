@@ -5,6 +5,7 @@
 #include "window.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -13,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QInputDialog>
 #include <QLineEdit>
 #include <QListView>
 #include <QPlainTextEdit>
@@ -22,6 +24,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -289,6 +292,211 @@ private slots:
         QCOMPARE(session.searchResults()->rowCount(), 2);
         QCOMPARE(readFile(vault + QStringLiteral("/Home.md")),
                  QByteArray("# Home\nneedle one\n"));
+    }
+
+    void createNoteUsesEditorAuthorityAndRefreshesSearch() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/folder")));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(vault + QStringLiteral("/folder"),
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(writeFile(vault + QStringLiteral("/Home.md"), QByteArray("# Home\n")));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy created(&session, &KnowledgeSession::noteCreated);
+        QSignalSpy refreshed(&session, &KnowledgeSession::indexRefreshed);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QCOMPARE(session.notes()->rowCount(), 1);
+        QCOMPARE(session.currentNoteId(), QStringLiteral("Home.md"));
+        QVERIFY(session.canCreate());
+        auto *newAction = window.findChild<QAction *>(QStringLiteral("newNoteAction"));
+        QVERIFY(newAction && newAction->isEnabled());
+
+        QTimer::singleShot(0, []() {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *dialog = qobject_cast<QInputDialog *>(widget);
+                if (dialog) {
+                    dialog->setTextValue(QStringLiteral("Action note"));
+                    dialog->accept();
+                    return;
+                }
+            }
+        });
+        newAction->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 1, 10000);
+        QVERIFY(created.last().at(0).toBool());
+        QCOMPARE(created.last().at(1).toString(), QStringLiteral("Action note.md"));
+        const QString actionPath = vault + QStringLiteral("/Action note.md");
+        QCOMPARE(readFile(actionPath), QByteArray("# Action note\n\n"));
+        const QFileDevice::Permissions forbiddenFile = QFileDevice::ExeOwner
+            | QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+            | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+        const QFileDevice::Permissions actionPermissions =
+            QFileInfo(actionPath).permissions();
+        QVERIFY(actionPermissions.testFlag(QFileDevice::ReadOwner));
+        QVERIFY(actionPermissions.testFlag(QFileDevice::WriteOwner));
+        QVERIFY(!(actionPermissions & forbiddenFile));
+        QTRY_VERIFY_WITH_TIMEOUT(!refreshed.isEmpty(), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(),
+                                  QStringLiteral("Action note.md"), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.notes()->rowCount(), 2, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable(), 10000);
+        QVERIFY(!session.dirty());
+        QVERIFY(!session.conflicted());
+
+        const QByteArray nested("# Nested 🚀\n\nLiteral [[future]].\n");
+        const int beforeCreated = created.size();
+        session.createNote(QStringLiteral("folder/Nested.md"),
+                           QString::fromUtf8(nested));
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), beforeCreated + 1, 10000);
+        QVERIFY(created.last().at(0).toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(),
+                                  QStringLiteral("folder/Nested.md"), 15000);
+        QCOMPARE(readFile(vault + QStringLiteral("/folder/Nested.md")), nested);
+        const QFileDevice::Permissions nestedPermissions = QFileInfo(
+            vault + QStringLiteral("/folder/Nested.md")).permissions();
+        QVERIFY(nestedPermissions.testFlag(QFileDevice::ReadOwner));
+        QVERIFY(nestedPermissions.testFlag(QFileDevice::WriteOwner));
+        QVERIFY(!(nestedPermissions & forbiddenFile));
+        QTRY_COMPARE_WITH_TIMEOUT(session.notes()->rowCount(), 3, 15000);
+
+        const int beforeConflict = created.size();
+        session.createNote(QStringLiteral("folder/Nested.md"),
+                           QStringLiteral("# Must not replace\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), beforeConflict + 1, 10000);
+        QVERIFY(!created.last().at(0).toBool());
+        QCOMPARE(session.statusMessageId(),
+                 QStringLiteral("synapse.knowledge.status.create-conflict"));
+        QCOMPARE(readFile(vault + QStringLiteral("/folder/Nested.md")), nested);
+
+        const QStringList invalidIds = {QStringLiteral("../Escape.md"),
+            QStringLiteral(".hidden.md"), QStringLiteral(".obsidian/Hidden.md")};
+        for (const QString &invalidId : invalidIds) {
+            const int beforeInvalid = created.size();
+            session.createNote(invalidId, QStringLiteral("# Escape\n"));
+            QCOMPARE(created.size(), beforeInvalid + 1);
+            QVERIFY(!created.last().at(0).toBool());
+        }
+        QVERIFY(!QFileInfo::exists(temporary.path() + QStringLiteral("/Escape.md")));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/.hidden.md")));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/.obsidian/Hidden.md")));
+
+        QSignalSpy searched(&session, &KnowledgeSession::searchFinished);
+        session.searchVault(QStringLiteral("Nested future"));
+        QTRY_COMPARE_WITH_TIMEOUT(searched.size(), 1, 10000);
+        QVERIFY(searched.last().at(0).toBool());
+        QCOMPARE(searched.last().at(1).toInt(), 1);
+        QCOMPARE(session.searchResults()->rowCount(), 1);
+        QCOMPARE(session.searchResults()->recordAt(0)->id,
+                 QStringLiteral("folder/Nested.md"));
+        QCOMPARE(readFile(actionPath), QByteArray("# Action note\n\n"));
+        QCOMPARE(readFile(vault + QStringLiteral("/folder/Nested.md")), nested);
+    }
+
+    void hostileCreateReceiptsFailClosedWithoutRetry() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString realEditor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(writeFile(vault + QStringLiteral("/Home.md"), QByteArray("# Home\n")));
+        const QString captured = temporary.path() + QStringLiteral("/captured-create-path");
+        const QString wrapper = temporary.path() + QStringLiteral("/editor-wrapper");
+        const QByteArray script = QByteArrayLiteral(
+            "#!/bin/sh\n"
+            "if [ \"${1-}\" != create ]; then exec \"$SK_CREATE_REAL\" \"$@\"; fi\n"
+            "printf '%s\\n' \"${5-}\" >\"$SK_CREATE_CAPTURE\"\n"
+            "if [ \"${SK_CREATE_MUTATION-}\" = nowrite ]; then\n"
+            " printf '%s\\n' '{\"schema\":\"synapse.editor.create/v2\"}'; exit 0\n"
+            "fi\n"
+            "packet=$(mktemp); \"$SK_CREATE_REAL\" \"$@\" >\"$packet\" || exit $?\n"
+            "if [ \"${SK_CREATE_MUTATION-}\" = exit1 ]; then rm -f \"$packet\"; exit 1; fi\n"
+            "python3 - \"$packet\" <<'PY'\n"
+            "import json,os,sys\n"
+            "j=json.load(open(sys.argv[1])); mode=os.environ.get('SK_CREATE_MUTATION','')\n"
+            "if mode=='schema': j['schema']='synapse.editor.create/v2'\n"
+            "elif mode=='extra': j['extra']=True\n"
+            "elif mode=='id': j['noteId']='Other.md'\n"
+            "elif mode=='hash': j['sourceSha256']='0'*64\n"
+            "elif mode=='bytes': j['sourceBytes']+=1\n"
+            "elif mode=='mode': j['mode']=420\n"
+            "elif mode=='created': j['created']=False\n"
+            "json.dump(j,sys.stdout,separators=(',',':'))\n"
+            "PY\n"
+            "status=$?; rm -f \"$packet\"; exit $status\n");
+        QVERIFY(writeFile(wrapper, script));
+        QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+        ScopedEnvironment realEnvironment("SK_CREATE_REAL", realEditor.toUtf8());
+        ScopedEnvironment captureEnvironment("SK_CREATE_CAPTURE", captured.toUtf8());
+        ScopedEnvironment mutationEnvironment("SK_CREATE_MUTATION", QByteArray());
+
+        KnowledgeSession session(knowledge, wrapper, doc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy created(&session, &KnowledgeSession::noteCreated);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+
+        const QList<QByteArray> mutations = {"schema", "extra", "id", "hash",
+            "bytes", "mode", "created", "exit1"};
+        for (int index = 0; index < mutations.size(); ++index) {
+            qputenv("SK_CREATE_MUTATION", mutations.at(index));
+            const QString id = QStringLiteral("Hostile-%1.md").arg(index);
+            const QByteArray content = QStringLiteral("# Hostile %1\n").arg(index).toUtf8();
+            const int before = created.size();
+            session.createNote(id, QString::fromUtf8(content));
+            QTRY_COMPARE_WITH_TIMEOUT(created.size(), before + 1, 10000);
+            QVERIFY(!created.last().at(0).toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(vault + QLatin1Char('/') + id),
+                                     10000);
+            QCOMPARE(readFile(vault + QLatin1Char('/') + id), content);
+            const QString contentPath = QString::fromUtf8(readFile(captured)).trimmed();
+            QVERIFY(!contentPath.isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(contentPath), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(session.canCreate(), 15000);
+        }
+        qputenv("SK_CREATE_MUTATION", QByteArray("nowrite"));
+        const int before = created.size();
+        session.createNote(QStringLiteral("Not written.md"),
+                           QStringLiteral("# Not written\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), before + 1, 10000);
+        QVERIFY(!created.last().at(0).toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(session.canCreate(), 15000);
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/Not written.md")));
+        QCOMPARE(readFile(vault + QStringLiteral("/Home.md")), QByteArray("# Home\n"));
     }
 
     void docPreviewRendersEditorApprovedUnsavedSource() {
@@ -829,16 +1037,20 @@ private slots:
         QVERIFY(initial.first().first().toBool());
         auto *editor = window.findChild<QPlainTextEdit *>(QStringLiteral("sourceEditor"));
         auto *save = window.findChild<QAction *>(QStringLiteral("saveAction"));
+        auto *create = window.findChild<QAction *>(QStringLiteral("newNoteAction"));
         QVERIFY(editor);
         QVERIFY(save);
+        QVERIFY(create && create->isEnabled());
         editor->setPlainText(QStringLiteral("# Saved immediately\n"));
         QVERIFY(save->isEnabled());
+        QVERIFY(!create->isEnabled());
         save->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(readFile(source), QByteArray("# Saved immediately\n"), 15000);
         QTRY_VERIFY_WITH_TIMEOUT(!refreshed.isEmpty(), 15000);
         QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
         QVERIFY(!session.dirty());
         QVERIFY(!session.conflicted());
+        QVERIFY(create->isEnabled());
     }
 
     void losslessEditUndoRedoSaveAndConflict() {
@@ -997,6 +1209,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 5000);
         QVERIFY(!initial.first().first().toBool());
         QCOMPARE(session.notes()->rowCount(), 0);
+        QVERIFY(!session.canCreate());
         QCOMPARE(readFile(vault + QStringLiteral("/Home.md")), QByteArray("# Home\n"));
     }
 

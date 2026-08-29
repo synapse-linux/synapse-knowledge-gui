@@ -39,6 +39,7 @@ public:
     bool canUndo() const;
     bool canRedo() const;
     bool canSave() const;
+    bool canCreate() const;
     bool canOpenGraph() const;
     bool previewAvailable() const;
     const DocumentPreview &preview() const;
@@ -52,6 +53,7 @@ public:
     void undo();
     void redo();
     void save();
+    void createNote(const QString &id, const QString &initialText);
     void reload();
     void refreshNotes();
     void searchVault(const QString &query);
@@ -70,6 +72,7 @@ signals:
     void previewChanged();
     void graphOpened(bool success);
     void searchFinished(bool success, int matches);
+    void noteCreated(bool success, const QString &id);
 
 private:
     enum class PlanAction { Replace, Undo, Redo, Save };
@@ -109,7 +112,10 @@ private:
                      QByteArray *rawOut, QString *shaOut,
                      bool *changedOut, bool *wroteOut,
                      int *undoDepthOut, int *redoDepthOut) const;
-    void refreshIndexAfterSave();
+    bool writeCreateContent(const QByteArray &content, QString *pathOut);
+    bool parseCreate(const QJsonObject &object, const QString &expectedId,
+                     const QByteArray &expectedContent) const;
+    void refreshIndexAfterMutation(const QString &retainedNote);
     void startWatcher();
     bool parseWatch(const QJsonObject &object, bool *changed) const;
     void setConflict();
@@ -154,10 +160,12 @@ private:
     bool previewRunning_ = false;
     bool previewPending_ = false;
     bool initialAwaitingPreview_ = false;
+    bool planDirectorySafe_ = false;
     bool derivedDirectorySafe_ = false;
     quint64 previewRevision_ = 0;
     quint64 graphRevision_ = 0;
     quint64 searchRevision_ = 0;
+    quint64 createRevision_ = 0;
     QString searchQuery_;
     bool searchRunning_ = false;
     bool searchPending_ = false;
