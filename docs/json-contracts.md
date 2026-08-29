@@ -31,9 +31,9 @@ formatting. Targets are not activated as anchors or rich-text tooltips.
 ## Synapse Editor
 
 The client consumes `synapse.editor.document/v1`, `plan/v1`, `result/v1`,
-`create/v1`, `rename/v1` and `watch/v1`. Raw source bytes remain authoritative. A mutation
-requires explicit user action and a verified post-write receipt. Existing note
-writes additionally require an exact base hash.
+`create/v1`, `rename/v1`, `attachment-import/v1` and `watch/v1`. Raw source bytes
+remain authoritative. A mutation requires explicit user action and a verified
+post-write receipt. Existing note writes additionally require an exact base hash.
 
 For creation the client requires exactly `schema`, `noteId`, `sourceSha256`,
 `sourceBytes`, `mode` and `created`. The echoed ID must equal the requested safe
@@ -52,6 +52,22 @@ failure or malformed receipt is ambiguous: editing is blocked and the Knowledge
 inventory is rebuilt, preferring the destination when present and otherwise the
 source. The client never requests backlink rewriting or submits another note as
 part of rename.
+
+For attachment import the client requires exactly `schema`, `attachmentId`,
+`sourceSha256`, `sourceBytes`, `mode`, `collision`, `imported` and
+`deduplicated`. The ID must equal the requested safe non-hidden relative path and
+must not end in `.md`. Hash and size must match the private bounded copy of the
+selected local source; mode must be decimal `384`; collision must equal the
+explicit request. A write result must report exactly one of `imported` or
+`deduplicated` as true, except that `fail` permits only `imported=true`.
+
+Before a write, an exact dry-run packet is mandatory. A typed collision is never
+retried. An ambiguous post-write result may invoke only a dry-run with the
+`deduplicate` policy against the same private source copy. Exact
+`deduplicated=true` proves presence but does not retroactively validate the
+failed write receipt. The GUI removes its private source copy and never invokes a
+second write, opens a network source, writes the vault destination, or edits a
+Markdown reference.
 
 ## Synapse Chart
 

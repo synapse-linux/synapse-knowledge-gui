@@ -28,6 +28,7 @@ constexpr int kMaximumPathBytes = 4096;
 constexpr int kMaximumTitleBytes = 512;
 constexpr int kMaximumValueBytes = 4096;
 constexpr int kMaximumSourceBytes = 16 * 1024 * 1024;
+constexpr qint64 kMaximumAttachmentBytes = 64LL * 1024LL * 1024LL;
 constexpr int kMaximumPlanBytes = 8 * 1024 * 1024;
 constexpr int kMaximumOperations = 4096;
 constexpr int kMaximumJsonOutput = 70 * 1024 * 1024;
@@ -142,6 +143,11 @@ bool KnowledgeSession::canRename() const {
         && validSha256(vaultSha256_) && validSha256(baseSha256_)
         && baseRaw_.size() <= kMaximumSourceBytes;
 }
+bool KnowledgeSession::canImportAttachment() const {
+    return !busy_ && !dirty_ && !conflicted_ && !searchRunning_
+        && !vaultPath_.isEmpty() && validSha256(vaultSha256_)
+        && planDirectorySafe_;
+}
 bool KnowledgeSession::canOpenGraph() const {
     return !busy_ && !dirty_ && !conflicted_ && !currentNoteId_.isEmpty()
         && derivedDirectorySafe_;
@@ -190,6 +196,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
     ++previewRevision_;
     ++createRevision_;
     ++renameRevision_;
+    ++attachmentRevision_;
     clearSearch();
     previewPending_ = false;
     initialAwaitingPreview_ = false;
@@ -1438,6 +1445,261 @@ void KnowledgeSession::renameNote(const QString &destinationId) {
     });
 }
 
+bool KnowledgeSession::prepareAttachmentSource(
+        const QString &sourcePath, quint64 revision,
+        QString *temporaryPath, QString *sourceSha256,
+        qint64 *sourceBytes) const {
+    if (!temporaryPath || !sourceSha256 || !sourceBytes || !planDirectorySafe_
+        || sourcePath.isEmpty() || sourcePath.contains(QChar::Null)
+        || sourcePath.toUtf8().size() >= kMaximumPathBytes) return false;
+    const QFileInfo information(sourcePath);
+    if (!information.isAbsolute() || information.isSymLink()
+        || !information.isFile() || information.size() < 0
+        || information.size() > kMaximumAttachmentBytes) return false;
+
+    QFile source(sourcePath);
+    const QString destinationPath = planDirectory_.filePath(
+        QStringLiteral("attachment-%1.source").arg(revision));
+    QFile destination(destinationPath);
+    if (!source.open(QIODevice::ReadOnly)
+        || !destination.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        || !destination.setPermissions(QFileDevice::ReadOwner
+                                       | QFileDevice::WriteOwner)) {
+        source.close();
+        destination.close();
+        destination.remove();
+        return false;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 total = 0;
+    bool valid = true;
+    while (!source.atEnd()) {
+        const QByteArray block = source.read(1024 * 1024);
+        if (block.isEmpty() && source.error() != QFileDevice::NoError) {
+            valid = false;
+            break;
+        }
+        if (block.isEmpty()) break;
+        total += block.size();
+        if (total > kMaximumAttachmentBytes
+            || destination.write(block) != block.size()) {
+            valid = false;
+            break;
+        }
+        hash.addData(block);
+    }
+    if (source.error() != QFileDevice::NoError || total != information.size()
+        || !destination.flush()) valid = false;
+    source.close();
+    destination.close();
+    if (!valid) {
+        destination.remove();
+        return false;
+    }
+    *sourceSha256 = QString::fromLatin1(hash.result().toHex());
+    if (!validSha256(*sourceSha256)) {
+        QFile::remove(destinationPath);
+        return false;
+    }
+    *temporaryPath = destinationPath;
+    *sourceBytes = total;
+    return true;
+}
+
+bool KnowledgeSession::parseAttachment(
+        const QJsonObject &object, const QString &destinationId,
+        const QString &sourceSha256, qint64 sourceBytes,
+        const QString &collision, bool writeResult,
+        bool *imported, bool *deduplicated) const {
+    if (!imported || !deduplicated
+        || !exactKeys(object, {QStringLiteral("schema"),
+            QStringLiteral("attachmentId"), QStringLiteral("sourceSha256"),
+            QStringLiteral("sourceBytes"), QStringLiteral("mode"),
+            QStringLiteral("collision"), QStringLiteral("imported"),
+            QStringLiteral("deduplicated")})) return false;
+    QString schema;
+    QString returnedId;
+    QString returnedSha;
+    QString returnedCollision;
+    qint64 returnedBytes = 0;
+    qint64 mode = 0;
+    bool wasImported = false;
+    bool wasDeduplicated = false;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.editor.attachment-import/v1")
+        || !boundedString(object, QStringLiteral("attachmentId"),
+                          kMaximumPathBytes - 1, &returnedId)
+        || returnedId != destinationId || !validAttachmentId(returnedId)
+        || !boundedString(object, QStringLiteral("sourceSha256"), 64,
+                          &returnedSha)
+        || returnedSha != sourceSha256 || !validSha256(returnedSha)
+        || !boundedInteger(object, QStringLiteral("sourceBytes"), 0,
+                           kMaximumAttachmentBytes, &returnedBytes)
+        || returnedBytes != sourceBytes
+        || !boundedInteger(object, QStringLiteral("mode"), 384, 384, &mode)
+        || !boundedString(object, QStringLiteral("collision"), 16,
+                          &returnedCollision)
+        || returnedCollision != collision
+        || !boundedBoolean(object, QStringLiteral("imported"), &wasImported)
+        || !boundedBoolean(object, QStringLiteral("deduplicated"),
+                           &wasDeduplicated)
+        || (wasImported && wasDeduplicated)) return false;
+    if (writeResult) {
+        if (collision == QStringLiteral("fail")) {
+            if (!wasImported || wasDeduplicated) return false;
+        } else if (wasImported == wasDeduplicated) return false;
+    } else if (wasImported
+               || (wasDeduplicated
+                   && collision != QStringLiteral("deduplicate"))) return false;
+    *imported = wasImported;
+    *deduplicated = wasDeduplicated;
+    return true;
+}
+
+void KnowledgeSession::reconcileAttachment(
+        quint64 revision, const QString &temporaryPath,
+        const QString &destinationId, const QString &sourceSha256,
+        qint64 sourceBytes) {
+    runJson(editorProvider_, {QStringLiteral("import-attachment"), vaultPath_,
+            destinationId, QStringLiteral("--source-file"), temporaryPath,
+            QStringLiteral("--source-sha256"), sourceSha256,
+            QStringLiteral("--collision"), QStringLiteral("deduplicate"),
+            QStringLiteral("--format"), QStringLiteral("json")},
+            64 * 1024, 30000,
+            [this, revision, temporaryPath, destinationId,
+             sourceSha256, sourceBytes](int exitCode,
+                    const QJsonObject &object, const QString &reason) {
+        QFile::remove(temporaryPath);
+        if (revision != attachmentRevision_) return;
+        bool imported = false;
+        bool deduplicated = false;
+        const bool present = reason.isEmpty() && exitCode == 0
+            && parseAttachment(object, destinationId, sourceSha256, sourceBytes,
+                               QStringLiteral("deduplicate"), false,
+                               &imported, &deduplicated)
+            && !imported && deduplicated;
+        setStatus(present
+            ? QStringLiteral("synapse.knowledge.status.attachment-reconciled")
+            : QStringLiteral("synapse.knowledge.status.attachment-uncertain"),
+            destinationId);
+        emit attachmentImported(false, destinationId, present);
+    });
+}
+
+void KnowledgeSession::importAttachment(const QString &sourcePath,
+                                        const QString &destinationId,
+                                        bool deduplicate) {
+    if (!canImportAttachment() || !validAttachmentId(destinationId)) {
+        setStatus(QStringLiteral("synapse.knowledge.status.attachment-invalid"));
+        emit attachmentImported(false, destinationId, false);
+        return;
+    }
+    const quint64 revision = ++attachmentRevision_;
+    QString temporaryPath;
+    QString sourceSha256;
+    qint64 sourceBytes = 0;
+    if (!prepareAttachmentSource(sourcePath, revision, &temporaryPath,
+                                 &sourceSha256, &sourceBytes)) {
+        setStatus(QStringLiteral("synapse.knowledge.status.attachment-invalid"));
+        emit attachmentImported(false, destinationId, false);
+        return;
+    }
+    const QString collision = deduplicate ? QStringLiteral("deduplicate")
+                                          : QStringLiteral("fail");
+    const QStringList previewArguments = {QStringLiteral("import-attachment"),
+        vaultPath_, destinationId, QStringLiteral("--source-file"), temporaryPath,
+        QStringLiteral("--source-sha256"), sourceSha256,
+        QStringLiteral("--collision"), collision,
+        QStringLiteral("--format"), QStringLiteral("json")};
+    setStatus(QStringLiteral("synapse.knowledge.status.attachment-importing"),
+              destinationId);
+    runJson(editorProvider_, previewArguments, 64 * 1024, 30000,
+            [this, revision, temporaryPath, destinationId, sourceSha256,
+             sourceBytes, collision, previewArguments](
+                    int exitCode, const QJsonObject &object,
+                    const QString &reason) {
+        if (revision != attachmentRevision_) {
+            QFile::remove(temporaryPath);
+            return;
+        }
+        if (exitCode == 3) {
+            QFile::remove(temporaryPath);
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.attachment-conflict"), destinationId);
+            emit attachmentImported(false, destinationId, false);
+            return;
+        }
+        bool imported = false;
+        bool deduplicated = false;
+        if (!reason.isEmpty() || exitCode != 0
+            || !parseAttachment(object, destinationId, sourceSha256, sourceBytes,
+                                collision, false, &imported, &deduplicated)) {
+            QFile::remove(temporaryPath);
+            setStatus(QStringLiteral("synapse.knowledge.status.attachment-error"),
+                      destinationId);
+            emit attachmentImported(false, destinationId, false);
+            return;
+        }
+        if (deduplicated) {
+            QFile::remove(temporaryPath);
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.attachment-deduplicated"),
+                destinationId);
+            emit attachmentImported(true, destinationId, true);
+            return;
+        }
+        QStringList writeArguments = previewArguments;
+        writeArguments.insert(writeArguments.size() - 2,
+                              QStringLiteral("--write"));
+        runJson(editorProvider_, writeArguments, 64 * 1024, 30000,
+                [this, revision, temporaryPath, destinationId, sourceSha256,
+                 sourceBytes, collision](int writeExitCode,
+                        const QJsonObject &writeObject,
+                        const QString &writeReason) {
+            if (revision != attachmentRevision_) {
+                QFile::remove(temporaryPath);
+                return;
+            }
+            if (writeExitCode == 3) {
+                QFile::remove(temporaryPath);
+                setStatus(QStringLiteral(
+                    "synapse.knowledge.status.attachment-conflict"),
+                    destinationId);
+                emit attachmentImported(false, destinationId, false);
+                return;
+            }
+            bool wasImported = false;
+            bool wasDeduplicated = false;
+            const bool valid = writeReason.isEmpty() && writeExitCode == 0
+                && parseAttachment(writeObject, destinationId, sourceSha256,
+                                   sourceBytes, collision, true,
+                                   &wasImported, &wasDeduplicated);
+            if (valid) {
+                QFile::remove(temporaryPath);
+                setStatus(wasDeduplicated
+                    ? QStringLiteral(
+                        "synapse.knowledge.status.attachment-deduplicated")
+                    : QStringLiteral(
+                        "synapse.knowledge.status.attachment-imported"),
+                    destinationId);
+                emit attachmentImported(true, destinationId, wasDeduplicated);
+                return;
+            }
+            if (writeReason == QStringLiteral("start-failed")) {
+                QFile::remove(temporaryPath);
+                setStatus(QStringLiteral(
+                    "synapse.knowledge.status.attachment-error"), destinationId);
+                emit attachmentImported(false, destinationId, false);
+                return;
+            }
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.attachment-uncertain"), destinationId);
+            reconcileAttachment(revision, temporaryPath, destinationId,
+                                sourceSha256, sourceBytes);
+        });
+    });
+}
+
 void KnowledgeSession::reload() {
     if (currentNoteId_.isEmpty() || busy_) return;
     loadNotes(currentNoteId_, false);
@@ -1782,6 +2044,23 @@ bool KnowledgeSession::validRelativeId(const QString &id) {
             || part == QStringLiteral("..")) return false;
     return parts.last().size() > 3
         && parts.last().endsWith(QStringLiteral(".md"), Qt::CaseInsensitive);
+}
+
+bool KnowledgeSession::validAttachmentId(const QString &id) {
+    const QByteArray encoded = id.toUtf8();
+    if (id.isEmpty() || id.startsWith(QLatin1Char('/')) || id.contains(QChar::Null)
+        || encoded.size() >= kMaximumPathBytes || QString::fromUtf8(encoded) != id)
+        return false;
+    for (const QChar character : id) {
+        const ushort value = character.unicode();
+        if (value < 0x20U || value == 0x7fU) return false;
+    }
+    const QStringList parts = id.split(QLatin1Char('/'), Qt::KeepEmptyParts);
+    if (parts.isEmpty() || parts.size() > 64) return false;
+    for (const QString &part : parts)
+        if (part.isEmpty() || part.startsWith(QLatin1Char('.'))
+            || part == QStringLiteral("..")) return false;
+    return !parts.last().endsWith(QStringLiteral(".md"), Qt::CaseInsensitive);
 }
 
 bool KnowledgeSession::validSha256(const QString &value) {

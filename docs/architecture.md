@@ -3,7 +3,7 @@
 ```text
 synapse-knowledge ── notes / search / backlinks / graph ─┐
 synapse-doc ─────── source-ranged presentation ├─► Synapse Knowledge GUI
-synapse-editor ─ document / plan / create / rename / watch ┤  │
+synapse-editor ─ document / plan / create / rename / attachment / watch ┤  │
 synapse-chart ────── validated view receipt ────┘          ▼
                                                    native Qt 6 widgets
 ```
@@ -45,6 +45,22 @@ opens the destination. Typed conflicts keep the source session; every ambiguous
 post-write result blocks editing and reconciles destination first, then source,
 without retrying. No backlink note is submitted to Editor, so this gate cannot
 rewrite incoming links.
+
+Attachment import is independent from the active Markdown note. The client reads
+an explicitly selected local regular file into a private mode-`0600` bounded
+snapshot while calculating its SHA-256. It passes only that stable snapshot, a
+safe non-hidden non-`.md` destination and an explicit collision policy to
+Synapse Editor. A dry-run receipt is validated before the single write request.
+Success requires an exact `attachment-import/v1` receipt bound to destination,
+hash, size, mode and policy. The private snapshot is always removed.
+
+A typed collision is not retried. A malformed, timed-out or failed post-write
+result triggers only a dry-run `deduplicate` reconciliation against the same
+private bytes. Reconciliation may prove that the exact attachment is present,
+but the original operation remains failed because its write receipt was not
+valid. No second write is requested. Knowledge indexes are not refreshed because
+attachments are not Markdown authority. The GUI performs no remote acquisition
+and no implicit link insertion.
 
 Machine contracts use relative note IDs and never disclose the vault root.
 Unknown schema majors, fields, enums, ranges, hashes or aggregate counts fail

@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.1.0-alpha.4 - Unreleased
+## 0.1.0-alpha.5 - Unreleased
+
+- Add explicit local attachment import backed only by
+  `synapse.editor.attachment-import/v1`.
+- Stage the selected binary source in a private bounded snapshot, bind preview
+  and write to its exact SHA-256, and validate destination, mode and collision
+  policy before accepting success.
+- Keep Qt out of vault publication, remote acquisition and Markdown link
+  insertion.
+- Never retry an ambiguous write; use only exact-byte dry-run reconciliation and
+  remove the private source snapshot after every outcome.
+
+## 0.1.0-alpha.4
 
 - Add an explicit F2 Rename Note action backed only by
   `synapse.editor.rename/v1` and the clean current source hash.

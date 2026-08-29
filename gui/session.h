@@ -41,6 +41,7 @@ public:
     bool canSave() const;
     bool canCreate() const;
     bool canRename() const;
+    bool canImportAttachment() const;
     bool canOpenGraph() const;
     bool previewAvailable() const;
     const DocumentPreview &preview() const;
@@ -56,6 +57,9 @@ public:
     void save();
     void createNote(const QString &id, const QString &initialText);
     void renameNote(const QString &destinationId);
+    void importAttachment(const QString &sourcePath,
+                          const QString &destinationId,
+                          bool deduplicate = false);
     void reload();
     void refreshNotes();
     void searchVault(const QString &query);
@@ -77,6 +81,8 @@ signals:
     void noteCreated(bool success, const QString &id);
     void noteRenamed(bool success, const QString &sourceId,
                      const QString &destinationId);
+    void attachmentImported(bool success, const QString &destinationId,
+                            bool deduplicated);
 
 private:
     enum class PlanAction { Replace, Undo, Redo, Save };
@@ -122,6 +128,17 @@ private:
                      const QByteArray &expectedContent) const;
     bool parseRename(const QJsonObject &object, const QString &sourceId,
                      const QString &destinationId) const;
+    bool prepareAttachmentSource(const QString &sourcePath, quint64 revision,
+                                 QString *temporaryPath, QString *sha256,
+                                 qint64 *sourceBytes) const;
+    bool parseAttachment(const QJsonObject &object,
+                         const QString &destinationId,
+                         const QString &sourceSha256, qint64 sourceBytes,
+                         const QString &collision, bool writeResult,
+                         bool *imported, bool *deduplicated) const;
+    void reconcileAttachment(quint64 revision, const QString &temporaryPath,
+                             const QString &destinationId,
+                             const QString &sourceSha256, qint64 sourceBytes);
     void refreshIndexAfterMutation(const QString &retainedNote,
                                    const QString &fallbackNote = QString());
     void startWatcher();
@@ -131,6 +148,7 @@ private:
     void setStatus(const QString &messageId, const QString &argument = QString());
     QString sourcePath(const QString &id) const;
     static bool validRelativeId(const QString &id);
+    static bool validAttachmentId(const QString &id);
     static bool validSha256(const QString &value);
     static bool exactKeys(const QJsonObject &object, const QStringList &keys);
 
@@ -175,6 +193,7 @@ private:
     quint64 searchRevision_ = 0;
     quint64 createRevision_ = 0;
     quint64 renameRevision_ = 0;
+    quint64 attachmentRevision_ = 0;
     QString searchQuery_;
     bool searchRunning_ = false;
     bool searchPending_ = false;

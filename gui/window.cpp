@@ -9,6 +9,8 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -68,6 +70,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
                                     QString());
     renameAction_ = toolbar->addAction(
         style()->standardIcon(QStyle::SP_FileDialogContentsView), QString());
+    importAttachmentAction_ = toolbar->addAction(
+        style()->standardIcon(QStyle::SP_DialogOpenButton), QString());
     saveAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),
                                      QString());
     undoAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_ArrowBack), QString());
@@ -77,6 +81,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
                                       QString());
     newAction_->setObjectName(QStringLiteral("newNoteAction"));
     renameAction_->setObjectName(QStringLiteral("renameNoteAction"));
+    importAttachmentAction_->setObjectName(
+        QStringLiteral("importAttachmentAction"));
     saveAction_->setObjectName(QStringLiteral("saveAction"));
     undoAction_->setObjectName(QStringLiteral("undoAction"));
     redoAction_->setObjectName(QStringLiteral("redoAction"));
@@ -208,6 +214,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
             this, &KnowledgeWindow::promptCreateNote);
     connect(renameAction_, &QAction::triggered,
             this, &KnowledgeWindow::promptRenameNote);
+    connect(importAttachmentAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptImportAttachment);
     connect(saveAction_, &QAction::triggered, this, [this]() {
         if (hasPendingEdit()) {
             editTimer_->stop();
@@ -307,6 +315,37 @@ void KnowledgeWindow::promptRenameNote() {
     if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
         id += QStringLiteral(".md");
     session_->renameNote(id);
+}
+
+void KnowledgeWindow::promptImportAttachment() {
+    if (!session_->canImportAttachment() || hasPendingEdit()) return;
+    const QString source = QFileDialog::getOpenFileName(
+        this, localization_->text(
+            "synapse.knowledge.prompt.attachment.source-title"));
+    if (source.isEmpty()) return;
+    bool accepted = false;
+    const QString suggested = QFileInfo(source).fileName();
+    const QString id = QInputDialog::getText(
+        this, localization_->text(
+            "synapse.knowledge.prompt.attachment.destination-title"),
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.destination-label"),
+        QLineEdit::Normal, suggested, &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    const QStringList policies = {
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-fail"),
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-deduplicate")};
+    bool policyAccepted = false;
+    const QString policy = QInputDialog::getItem(
+        this, localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-title"),
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-label"),
+        policies, 0, false, &policyAccepted);
+    if (!policyAccepted) return;
+    session_->importAttachment(source, id, policy == policies.at(1));
 }
 
 bool KnowledgeWindow::confirmDiscard() {
@@ -432,6 +471,8 @@ void KnowledgeWindow::updateState() {
     const bool pending = hasPendingEdit();
     newAction_->setEnabled(session_->canCreate() && !pending);
     renameAction_->setEnabled(session_->canRename() && !pending);
+    importAttachmentAction_->setEnabled(
+        session_->canImportAttachment() && !pending);
     saveAction_->setEnabled(session_->canSave()
         || (!session_->busy() && !session_->conflicted() && pending));
     undoAction_->setEnabled(!pending && session_->canUndo());
@@ -469,6 +510,8 @@ void KnowledgeWindow::retranslate() {
     backlinksLabel_->setText(localization_->text("synapse.knowledge.backlinks.label"));
     newAction_->setText(localization_->text("synapse.knowledge.action.new"));
     renameAction_->setText(localization_->text("synapse.knowledge.action.rename"));
+    importAttachmentAction_->setText(localization_->text(
+        "synapse.knowledge.action.import-attachment"));
     saveAction_->setText(localization_->text("synapse.knowledge.action.save"));
     undoAction_->setText(localization_->text("synapse.knowledge.action.undo"));
     redoAction_->setText(localization_->text("synapse.knowledge.action.redo"));
@@ -485,6 +528,8 @@ void KnowledgeWindow::retranslate() {
     preview_->setAccessibleName(localization_->text("synapse.knowledge.preview.label"));
     newAction_->setToolTip(localization_->text("synapse.knowledge.action.new"));
     renameAction_->setToolTip(localization_->text("synapse.knowledge.action.rename"));
+    importAttachmentAction_->setToolTip(localization_->text(
+        "synapse.knowledge.action.import-attachment"));
     graphAction_->setToolTip(localization_->text("synapse.knowledge.action.graph"));
     backlinks_->setAccessibleName(localization_->text("synapse.knowledge.backlinks.label"));
     localeBox_->setAccessibleName(localization_->text("synapse.knowledge.locale.label"));

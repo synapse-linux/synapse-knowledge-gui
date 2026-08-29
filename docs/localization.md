@@ -5,9 +5,10 @@ CachyOS release set. `gui/i18n/locales.txt` is the application snapshot of that
 inventory. Build output contains one `.qm` catalog for every line and embeds the
 same catalogs plus the manifest in `synapse-knowledge-gui`.
 
-All user-visible application prose uses stable `synapse.knowledge.*` translation
-IDs. User content, relative note IDs, paths, provider argv, JSON keys, schemas,
-hashes and status enums are never translated.
+All user-visible application prose uses 77 stable `synapse.knowledge.*`
+translation IDs, including attachment source, destination and collision-policy
+prompts. User content, relative note IDs, paths, provider argv, JSON keys,
+schemas, hashes and status enums are never translated.
 
 ## Current coverage
 

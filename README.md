@@ -9,7 +9,8 @@ The authoritative providers remain separate executables:
 - `synapse-knowledge`: C17 vault inventory, private contentless full-text search,
   note metadata, backlinks and graph projection;
 - `synapse-doc`: Markdown presentation contracts;
-- `synapse-editor`: lossless preview, history, exclusive create/rename, watch and explicit atomic writes;
+- `synapse-editor`: lossless preview, history, exclusive create/rename,
+  attachment import, watch and explicit atomic writes;
 - `synapse-chart`: validated graph layout and interactive rendering.
 
 The GUI invokes those providers with bounded direct argument arrays and accepts
@@ -51,6 +52,11 @@ Production discovery uses the installed sibling executable or `/usr/bin`.
   exact base hash. It never replaces a destination or rewrites backlinks.
 - Ambiguous rename results are never retried; the derived inventory is refreshed
   and editing remains blocked until authoritative state is reloaded.
+- Local attachments are copied to a bounded private source snapshot and imported
+  only through `synapse.editor.attachment-import/v1` with an exact SHA-256 and
+  explicit fail/deduplicate policy. Qt never writes the vault destination.
+- Attachment import neither downloads remote content nor inserts or rewrites a
+  Markdown link. Ambiguous writes are reconciled read-only and never retried.
 - All provider processes have bounded output, timeouts and whole-group teardown.
 - Full-text results are exact-major packets with source-hash-bound snippet ranges;
   the GUI neither opens SQLite nor implements a second search engine.

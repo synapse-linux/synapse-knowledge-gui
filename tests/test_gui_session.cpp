@@ -6,9 +6,11 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QJsonArray>
@@ -412,6 +414,261 @@ private slots:
                  QStringLiteral("folder/Nested.md"));
         QCOMPARE(readFile(actionPath), QByteArray("# Action note\n\n"));
         QCOMPARE(readFile(vault + QStringLiteral("/folder/Nested.md")), nested);
+    }
+
+    void attachmentImportUsesEditorAuthorityWithoutEditingMarkdown() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        const QString assets = vault + QStringLiteral("/assets");
+        QVERIFY(QDir().mkpath(assets));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(assets, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QByteArray home("# Home\n\nMarkdown must remain byte-identical.\n");
+        const QByteArray attachment("\x00\xff\x89PNG\r\nopaque\x00binary", 21);
+        const QString homePath = vault + QStringLiteral("/Home.md");
+        const QString sourcePath = temporary.path() + QStringLiteral("/diagram.bin");
+        const QString destinationId = QStringLiteral("assets/diagram.bin");
+        const QString destinationPath = vault + QLatin1Char('/') + destinationId;
+        QVERIFY(writeFile(homePath, home));
+        QVERIFY(writeFile(sourcePath, attachment));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy imported(&session, &KnowledgeSession::attachmentImported);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QVERIFY(session.canImportAttachment());
+        auto *action = window.findChild<QAction *>(
+            QStringLiteral("importAttachmentAction"));
+        QVERIFY(action && action->isEnabled());
+
+        QTimer::singleShot(0, [sourcePath, destinationId]() {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *dialog = qobject_cast<QFileDialog *>(widget);
+                if (!dialog) continue;
+                dialog->selectFile(sourcePath);
+                QTimer::singleShot(0, [destinationId]() {
+                    for (QWidget *candidate : QApplication::topLevelWidgets()) {
+                        auto *input = qobject_cast<QInputDialog *>(candidate);
+                        if (!input) continue;
+                        input->setTextValue(destinationId);
+                        QTimer::singleShot(0, []() {
+                            for (QWidget *policyCandidate
+                                 : QApplication::topLevelWidgets()) {
+                                auto *policy = qobject_cast<QInputDialog *>(
+                                    policyCandidate);
+                                if (!policy) continue;
+                                auto *combo = policy->findChild<QComboBox *>();
+                                if (!combo) continue;
+                                combo->setCurrentIndex(0);
+                                policy->accept();
+                                return;
+                            }
+                        });
+                        input->accept();
+                        return;
+                    }
+                });
+                static_cast<QDialog *>(dialog)->accept();
+                return;
+            }
+        });
+        action->trigger();
+        QVERIFY(writeFile(sourcePath, QByteArray("changed after private snapshot\n")));
+        QTRY_COMPARE_WITH_TIMEOUT(imported.size(), 1, 10000);
+        QVERIFY(imported.last().at(0).toBool());
+        QCOMPARE(imported.last().at(1).toString(), destinationId);
+        QVERIFY(!imported.last().at(2).toBool());
+        QCOMPARE(readFile(destinationPath), attachment);
+        QVERIFY(writeFile(sourcePath, attachment));
+        QCOMPARE(readFile(homePath), home);
+        QCOMPARE(session.currentNoteId(), QStringLiteral("Home.md"));
+        QCOMPARE(session.notes()->rowCount(), 1);
+        struct stat before;
+        QVERIFY(::stat(destinationPath.toUtf8().constData(), &before) == 0);
+        QCOMPARE(before.st_mode & 0777, static_cast<mode_t>(0600));
+        QCOMPARE(before.st_nlink, static_cast<nlink_t>(1));
+
+        session.importAttachment(sourcePath, destinationId, false);
+        QTRY_COMPARE_WITH_TIMEOUT(imported.size(), 2, 10000);
+        QVERIFY(!imported.last().at(0).toBool());
+        QCOMPARE(session.statusMessageId(), QStringLiteral(
+            "synapse.knowledge.status.attachment-conflict"));
+        struct stat afterConflict;
+        QVERIFY(::stat(destinationPath.toUtf8().constData(), &afterConflict) == 0);
+        QCOMPARE(afterConflict.st_ino, before.st_ino);
+        QCOMPARE(readFile(destinationPath), attachment);
+
+        session.importAttachment(sourcePath, destinationId, true);
+        QTRY_COMPARE_WITH_TIMEOUT(imported.size(), 3, 10000);
+        QVERIFY(imported.last().at(0).toBool());
+        QVERIFY(imported.last().at(2).toBool());
+        struct stat afterDeduplication;
+        QVERIFY(::stat(destinationPath.toUtf8().constData(),
+                       &afterDeduplication) == 0);
+        QCOMPARE(afterDeduplication.st_ino, before.st_ino);
+
+        const QStringList invalidIds = {QStringLiteral("../Escape.bin"),
+            QStringLiteral(".hidden.bin"),
+            QStringLiteral(".obsidian/Hidden.bin"),
+            QStringLiteral("assets/Note.md")};
+        for (const QString &invalidId : invalidIds) {
+            const int count = imported.size();
+            session.importAttachment(sourcePath, invalidId, false);
+            QCOMPARE(imported.size(), count + 1);
+            QVERIFY(!imported.last().at(0).toBool());
+        }
+        QVERIFY(!QFileInfo::exists(temporary.path() + QStringLiteral("/Escape.bin")));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/.hidden.bin")));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/.obsidian/Hidden.bin")));
+        QVERIFY(!QFileInfo::exists(assets + QStringLiteral("/Note.md")));
+        QCOMPARE(readFile(homePath), home);
+        QCOMPARE(readFile(destinationPath), attachment);
+    }
+
+    void hostileAttachmentReceiptsFailClosedWithoutWriteRetry() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString realEditor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        const QString assets = vault + QStringLiteral("/assets");
+        QVERIFY(QDir().mkpath(assets));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(assets, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QByteArray home("# Home\n");
+        const QByteArray source("hostile receipt attachment\x00bytes", 32);
+        const QString homePath = vault + QStringLiteral("/Home.md");
+        const QString sourcePath = temporary.path() + QStringLiteral("/source.bin");
+        QVERIFY(writeFile(homePath, home));
+        QVERIFY(writeFile(sourcePath, source));
+
+        const QString countPath = temporary.path() + QStringLiteral("/write-count");
+        const QString capturePath = temporary.path() + QStringLiteral("/source-capture");
+        const QString wrapper = temporary.path() + QStringLiteral("/editor-wrapper");
+        const QByteArray script = QByteArrayLiteral(
+            "#!/bin/sh\n"
+            "if [ \"${1-}\" != import-attachment ]; then exec \"$SK_ATTACHMENT_REAL\" \"$@\"; fi\n"
+            "printf '%s\\n' \"${5-}\" >\"$SK_ATTACHMENT_CAPTURE\"\n"
+            "write=0\n"
+            "for argument in \"$@\"; do [ \"$argument\" = --write ] && write=1; done\n"
+            "[ \"$write\" -eq 1 ] && printf '%s\\n' write >>\"$SK_ATTACHMENT_COUNT\"\n"
+            "if [ \"$write\" -eq 1 ] && [ \"${SK_ATTACHMENT_MUTATION-}\" = nowrite ]; then\n"
+            " printf '%s\\n' '{\"schema\":\"synapse.editor.attachment-import/v2\"}'; exit 0\n"
+            "fi\n"
+            "packet=$(mktemp)\n"
+            "\"$SK_ATTACHMENT_REAL\" \"$@\" >\"$packet\"\n"
+            "command_status=$?\n"
+            "if [ \"$command_status\" -ne 0 ]; then rm -f \"$packet\"; exit \"$command_status\"; fi\n"
+            "if [ \"$write\" -eq 0 ]; then cat \"$packet\"; rm -f \"$packet\"; exit 0; fi\n"
+            "if [ \"${SK_ATTACHMENT_MUTATION-}\" = exit1 ]; then rm -f \"$packet\"; exit 1; fi\n"
+            "python3 - \"$packet\" <<'PY'\n"
+            "import json,os,sys\n"
+            "j=json.load(open(sys.argv[1])); mode=os.environ.get('SK_ATTACHMENT_MUTATION','')\n"
+            "if mode=='schema': j['schema']='synapse.editor.attachment-import/v2'\n"
+            "elif mode=='extra': j['extra']=True\n"
+            "elif mode=='id': j['attachmentId']='other.bin'\n"
+            "elif mode=='hash': j['sourceSha256']='0'*64\n"
+            "elif mode=='bytes': j['sourceBytes']+=1\n"
+            "elif mode=='mode': j['mode']=420\n"
+            "elif mode=='collision': j['collision']='deduplicate'\n"
+            "elif mode=='imported': j['imported']=False\n"
+            "elif mode=='deduplicated': j['deduplicated']=True\n"
+            "json.dump(j,sys.stdout,separators=(',',':'))\n"
+            "PY\n"
+            "status=$?; rm -f \"$packet\"; exit $status\n");
+        QVERIFY(writeFile(wrapper, script));
+        QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+        ScopedEnvironment realEnvironment("SK_ATTACHMENT_REAL", realEditor.toUtf8());
+        ScopedEnvironment countEnvironment("SK_ATTACHMENT_COUNT", countPath.toUtf8());
+        ScopedEnvironment captureEnvironment("SK_ATTACHMENT_CAPTURE",
+                                              capturePath.toUtf8());
+        ScopedEnvironment mutationEnvironment("SK_ATTACHMENT_MUTATION", QByteArray());
+
+        KnowledgeSession session(knowledge, wrapper, doc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy imported(&session, &KnowledgeSession::attachmentImported);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+
+        const QList<QByteArray> mutations = {"schema", "extra", "id", "hash",
+            "bytes", "mode", "collision", "imported", "deduplicated", "exit1"};
+        for (int index = 0; index < mutations.size(); ++index) {
+            qputenv("SK_ATTACHMENT_MUTATION", mutations.at(index));
+            const QString id = QStringLiteral("assets/Hostile-%1.bin").arg(index);
+            const int before = imported.size();
+            session.importAttachment(sourcePath, id, false);
+            QTRY_COMPARE_WITH_TIMEOUT(imported.size(), before + 1, 10000);
+            QVERIFY(!imported.last().at(0).toBool());
+            QVERIFY(imported.last().at(2).toBool());
+            QCOMPARE(readFile(vault + QLatin1Char('/') + id), source);
+            QCOMPARE(session.statusMessageId(), QStringLiteral(
+                "synapse.knowledge.status.attachment-reconciled"));
+            QCOMPARE(readFile(countPath).count('\n'), index + 1);
+            const QString copiedSource = QString::fromUtf8(
+                readFile(capturePath)).trimmed();
+            QVERIFY(!copiedSource.isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(copiedSource), 5000);
+            QVERIFY(session.canImportAttachment());
+        }
+
+        qputenv("SK_ATTACHMENT_MUTATION", QByteArray("nowrite"));
+        const int beforeNoWrite = imported.size();
+        session.importAttachment(sourcePath,
+                                 QStringLiteral("assets/Not-written.bin"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(imported.size(), beforeNoWrite + 1, 10000);
+        QVERIFY(!imported.last().at(0).toBool());
+        QVERIFY(!imported.last().at(2).toBool());
+        QVERIFY(!QFileInfo::exists(assets + QStringLiteral("/Not-written.bin")));
+        QCOMPARE(session.statusMessageId(), QStringLiteral(
+            "synapse.knowledge.status.attachment-uncertain"));
+        QCOMPARE(readFile(countPath).count('\n'), mutations.size() + 1);
+
+        qputenv("SK_ATTACHMENT_MUTATION", QByteArray());
+        QVERIFY(writeFile(assets + QStringLiteral("/Occupied.bin"),
+                          QByteArray("occupied\n")));
+        const int beforeConflict = imported.size();
+        session.importAttachment(sourcePath,
+                                 QStringLiteral("assets/Occupied.bin"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(imported.size(), beforeConflict + 1, 10000);
+        QVERIFY(!imported.last().at(0).toBool());
+        QCOMPARE(session.statusMessageId(), QStringLiteral(
+            "synapse.knowledge.status.attachment-conflict"));
+        QCOMPARE(readFile(assets + QStringLiteral("/Occupied.bin")),
+                 QByteArray("occupied\n"));
+        QCOMPARE(readFile(countPath).count('\n'), mutations.size() + 1);
+        QCOMPARE(readFile(homePath), home);
     }
 
     void renameNoteUsesEditorAuthorityWithoutRewritingBacklinks() {

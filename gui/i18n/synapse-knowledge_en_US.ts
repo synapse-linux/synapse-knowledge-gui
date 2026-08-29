@@ -13,6 +13,7 @@
   <message id="synapse.knowledge.preview.unavailable"><source>Synapse Doc could not render this source safely.</source><translation>Synapse Doc could not render this source safely.</translation></message>
   <message id="synapse.knowledge.action.new"><source>New note</source><translation>New note</translation></message>
   <message id="synapse.knowledge.action.rename"><source>Rename note</source><translation>Rename note</translation></message>
+  <message id="synapse.knowledge.action.import-attachment"><source>Import attachment</source><translation>Import attachment</translation></message>
   <message id="synapse.knowledge.action.save"><source>Save</source><translation>Save</translation></message>
   <message id="synapse.knowledge.action.undo"><source>Undo</source><translation>Undo</translation></message>
   <message id="synapse.knowledge.action.redo"><source>Redo</source><translation>Redo</translation></message>
@@ -27,6 +28,13 @@
   <message id="synapse.knowledge.prompt.create.label"><source>Vault-relative note path</source><translation>Vault-relative note path</translation></message>
   <message id="synapse.knowledge.prompt.rename.title"><source>Rename note</source><translation>Rename note</translation></message>
   <message id="synapse.knowledge.prompt.rename.label"><source>New vault-relative path (backlinks are not rewritten)</source><translation>New vault-relative path (backlinks are not rewritten)</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.source-title"><source>Select a local attachment</source><translation>Select a local attachment</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.destination-title"><source>Import attachment</source><translation>Import attachment</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.destination-label"><source>Vault-relative destination (parent must already exist)</source><translation>Vault-relative destination (parent must already exist)</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.collision-title"><source>Attachment collision policy</source><translation>Attachment collision policy</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.collision-label"><source>When the destination already exists</source><translation>When the destination already exists</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.collision-fail"><source>Fail without changing it</source><translation>Fail without changing it</translation></message>
+  <message id="synapse.knowledge.prompt.attachment.collision-deduplicate"><source>Reuse only if the bytes are identical</source><translation>Reuse only if the bytes are identical</translation></message>
   <message id="synapse.knowledge.prompt.discard.title"><source>Discard unsaved changes?</source><translation>Discard unsaved changes?</translation></message>
   <message id="synapse.knowledge.prompt.discard.text"><source>Opening another note will discard the current unsaved edit plan.</source><translation>Opening another note will discard the current unsaved edit plan.</translation></message>
   <message id="synapse.knowledge.status.loading"><source>Loading vault…</source><translation>Loading vault…</translation></message>
@@ -45,6 +53,14 @@
   <message id="synapse.knowledge.status.rename-conflict"><source>The source changed or the destination already exists.</source><translation>The source changed or the destination already exists.</translation></message>
   <message id="synapse.knowledge.status.rename-error"><source>Synapse Editor could not start the rename.</source><translation>Synapse Editor could not start the rename.</translation></message>
   <message id="synapse.knowledge.status.rename-uncertain"><source>The Editor rename receipt was invalid; the vault will be reconciled without retrying.</source><translation>The Editor rename receipt was invalid; the vault will be reconciled without retrying.</translation></message>
+  <message id="synapse.knowledge.status.attachment-importing"><source>Importing %1 through Synapse Editor…</source><translation>Importing %1 through Synapse Editor…</translation></message>
+  <message id="synapse.knowledge.status.attachment-imported"><source>Imported %1 atomically</source><translation>Imported %1 atomically</translation></message>
+  <message id="synapse.knowledge.status.attachment-deduplicated"><source>Reused identical attachment %1</source><translation>Reused identical attachment %1</translation></message>
+  <message id="synapse.knowledge.status.attachment-reconciled"><source>Attachment %1 is present; the ambiguous write was not retried</source><translation>Attachment %1 is present; the ambiguous write was not retried</translation></message>
+  <message id="synapse.knowledge.status.attachment-invalid"><source>The local source or destination is invalid or exceeds 64 MiB.</source><translation>The local source or destination is invalid or exceeds 64 MiB.</translation></message>
+  <message id="synapse.knowledge.status.attachment-conflict"><source>An attachment already exists at %1 or the source changed.</source><translation>An attachment already exists at %1 or the source changed.</translation></message>
+  <message id="synapse.knowledge.status.attachment-error"><source>Synapse Editor could not start attachment import.</source><translation>Synapse Editor could not start attachment import.</translation></message>
+  <message id="synapse.knowledge.status.attachment-uncertain"><source>Attachment import outcome is uncertain; it was not retried.</source><translation>Attachment import outcome is uncertain; it was not retried.</translation></message>
   <message id="synapse.knowledge.status.external-conflict"><source>External source conflict</source><translation>External source conflict</translation></message>
   <message id="synapse.knowledge.status.invalid-vault"><source>The selected vault is not a safe directory.</source><translation>The selected vault is not a safe directory.</translation></message>
   <message id="synapse.knowledge.status.contract-error"><source>The Knowledge provider returned an incompatible contract.</source><translation>The Knowledge provider returned an incompatible contract.</translation></message>
