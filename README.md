@@ -1,0 +1,54 @@
+# Synapse Knowledge GUI
+
+`Synapse Knowledge GUI` is the optional Qt 6 desktop client for the independent
+Synapse knowledge tools. It is a presentation process, not a Markdown, vault,
+index, graph or write authority.
+
+The authoritative providers remain separate executables:
+
+- `synapse-knowledge`: C17 vault inventory, note metadata, backlinks and graph
+  projection;
+- `synapse-doc`: Markdown presentation contracts;
+- `synapse-editor`: lossless preview, history, watch and explicit atomic writes;
+- `synapse-chart`: validated graph layout and interactive rendering.
+
+The GUI invokes those providers with bounded direct argument arrays and accepts
+only their exact-major JSON contracts. It can be removed without affecting any
+CLI, SSH workflow, vault or derived index.
+
+## Build
+
+```sh
+make
+make test \
+  KNOWLEDGE_BINARY=/path/to/synapse-knowledge \
+  EDITOR_BINARY=/path/to/synapse-editor \
+  DOC_BINARY=/path/to/synapse-doc \
+  CHART_BINARY=/path/to/synapse-chart
+```
+
+Requirements are Qt 6 Core, Gui, Widgets and the Qt build tools. Qt Test is
+required only for tests.
+
+## Run
+
+```sh
+./build/synapse-knowledge-gui --vault /absolute/path/to/vault
+```
+
+Provider override options exist only for isolated development and qualification.
+Production discovery uses the installed sibling executable or `/usr/bin`.
+
+## Security boundary
+
+- Vault-relative IDs remain opaque presentation identities.
+- Provider output, source text and translations never become executable input.
+- The client never parses Markdown or writes a note directly.
+- All provider processes have bounded output, timeouts and whole-group teardown.
+- Preview uses native Qt text formatting without document HTML or remote media.
+- Graph input and preview snapshots are private temporary files removed after use.
+
+Only `en_US` is production-complete in this incubation branch. The other 63
+pinned locale catalogs are explicit development fallbacks pending human review.
+
+Packaging and Synapse OS composition are separate acceptance gates.

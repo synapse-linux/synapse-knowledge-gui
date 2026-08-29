@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Synapse Knowledge
+Comment=Browse and edit Markdown knowledge vaults
+Exec=synapse-knowledge-gui --vault %f
+Icon=accessories-text-editor
+Terminal=false
+Categories=Office;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=synapse-knowledge-gui

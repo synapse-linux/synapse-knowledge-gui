@@ -1,0 +1,958 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "localization.h"
+#include "session.h"
+#include "source_projection.h"
+#include "window.h"
+
+#include <QAction>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFont>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPlainTextEdit>
+#include <QTextBrowser>
+#include <QTextCursor>
+#include <QRandomGenerator>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <algorithm>
+
+namespace {
+
+class ScopedEnvironment final {
+public:
+    ScopedEnvironment(const char *name, const QByteArray &value)
+        : name_(name), existed_(qEnvironmentVariableIsSet(name)),
+          previous_(qgetenv(name)) {
+        qputenv(name, value);
+    }
+
+    ~ScopedEnvironment() {
+        if (existed_) qputenv(name_.constData(), previous_);
+        else qunsetenv(name_.constData());
+    }
+
+private:
+    QByteArray name_;
+    bool existed_ = false;
+    QByteArray previous_;
+};
+
+QString sha256(const QByteArray &value) {
+    return QString::fromLatin1(QCryptographicHash::hash(
+        value, QCryptographicHash::Sha256).toHex());
+}
+
+} // namespace
+
+class GuiSessionTest final : public QObject {
+    Q_OBJECT
+
+private:
+    static bool writeFile(const QString &path, const QByteArray &content) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const bool complete = file.write(content) == content.size();
+        file.close();
+        return complete && QFile::setPermissions(path, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner);
+    }
+
+    static QByteArray readFile(const QString &path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return {};
+        return file.readAll();
+    }
+
+    static bool lastSuccess(const QSignalSpy &spy) {
+        return !spy.isEmpty() && spy.last().size() == 1 && spy.last().first().toBool();
+    }
+
+private slots:
+    void randomizedSourceProjectionPreservesUneditedBytes() {
+        QRandomGenerator random(0x51a9e7U);
+        const QList<QByteArray> rawTokens = {QByteArray("a"), QByteArray(" "),
+            QByteArray("\n"), QByteArray("\r\n"), QByteArray("\xc3\xa9"),
+            QByteArray("\xf0\x9f\x98\x80"), QByteArray("[[x]]"), QByteArray("---")};
+        const QStringList insertions = {QStringLiteral("x"), QStringLiteral("new\nline"),
+            QStringLiteral("🚀"), QStringLiteral("é"), QStringLiteral("[[future]]")};
+        for (int sequence = 0; sequence < 500; ++sequence) {
+            QByteArray raw = sequence % 3 == 0 ? QByteArray("\xef\xbb\xbf", 3)
+                                                : QByteArray();
+            const int tokenCount = 4 + static_cast<int>(random.bounded(24U));
+            for (int token = 0; token < tokenCount; ++token)
+                raw.append(rawTokens.at(static_cast<int>(random.bounded(
+                    static_cast<quint32>(rawTokens.size())))));
+            const SourceProjection projection = projectEditorSource(raw);
+            QVERIFY(projection.valid);
+            QVector<int> boundaries;
+            for (int index = 0; index < projection.rawBoundaries.size(); ++index)
+                if (projection.rawBoundaries.at(index) >= 0) boundaries.append(index);
+            QVERIFY(!boundaries.isEmpty());
+            int first = static_cast<int>(random.bounded(static_cast<quint32>(boundaries.size())));
+            int second = static_cast<int>(random.bounded(static_cast<quint32>(boundaries.size())));
+            if (first > second) std::swap(first, second);
+            const int startDisplay = boundaries.at(first);
+            const int endDisplay = boundaries.at(second);
+            const QString inserted = insertions.at(static_cast<int>(random.bounded(
+                static_cast<quint32>(insertions.size()))));
+            const QString requested = projection.text.left(startDisplay) + inserted
+                + projection.text.mid(endDisplay);
+            if (requested == projection.text) continue;
+            QJsonObject operation;
+            QString normalized;
+            QVERIFY(buildEditorReplacement(raw, projection.text, requested,
+                                            16 * 1024 * 1024,
+                                            &operation, &normalized));
+            QCOMPARE(normalized, requested);
+            const qint64 startRaw = operation.value(QStringLiteral("startByte")).toInteger(-1);
+            const qint64 endRaw = operation.value(QStringLiteral("endByte")).toInteger(-1);
+            QVERIFY(startRaw >= 0 && endRaw >= startRaw && endRaw <= raw.size());
+            const QByteArray replacement = operation.value(QStringLiteral("text"))
+                .toString().toUtf8();
+            const QByteArray edited = raw.left(startRaw) + replacement + raw.mid(endRaw);
+            QCOMPARE(edited.left(startRaw), raw.left(startRaw));
+            QCOMPARE(edited.mid(startRaw + replacement.size()), raw.mid(endRaw));
+            const SourceProjection result = projectEditorSource(edited);
+            QVERIFY(result.valid);
+            QCOMPARE(result.text, requested);
+        }
+        QVERIFY(!projectEditorSource(QByteArray("a\0b", 3)).valid);
+        QVERIFY(!projectEditorSource(QByteArray("\xc0\xaf", 2)).valid);
+        QString unpaired;
+        unpaired.append(QChar(0xd800));
+        QVERIFY(!validEditorText(unpaired, 1024));
+    }
+
+    void allPinnedLocalesLoadWithEnglishFallback() {
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        QCOMPARE(localization.availableLocales().size(), 64);
+        QCOMPARE(localization.currentLocale(), QStringLiteral("en_US"));
+        QCOMPARE(localization.text("synapse.knowledge.action.save"), QStringLiteral("Save"));
+        for (const QString &locale : localization.availableLocales()) {
+            QVERIFY2(localization.setLocale(locale), qPrintable(locale));
+            QCOMPARE(localization.currentLocale(), locale);
+            QCOMPARE(localization.text("synapse.knowledge.action.save"), QStringLiteral("Save"));
+        }
+        QVERIFY(localization.setLocale(QStringLiteral("unknown_LOCALE")));
+        QCOMPARE(localization.currentLocale(), QStringLiteral("en_US"));
+        QCOMPARE(localization.text("synapse.knowledge.window.title"),
+                 QStringLiteral("Synapse Knowledge"));
+    }
+
+    void docPreviewRendersEditorApprovedUnsavedSource() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        const QString source = vault + QStringLiteral("/Home.md");
+        const QByteArray original(
+            "---\ntitle: Preview Metadata\naliases: [Preview]\n---\n"
+            "# **Preview** *Home*\n\n"
+            "Literal <script>alert(1)</script> remains **bold** text with "
+            "[Guide](Guide.md) and [[Architecture|System]].\n\n"
+            "- First `item`\n\n```c\nint value = 7;\n```\n");
+        QVERIFY(writeFile(source, original));
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy previewChanged(&session, &KnowledgeSession::previewChanged);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable(), 10000);
+        QVERIFY(!previewChanged.isEmpty());
+        QCOMPARE(session.preview().sourceSha256, sha256(original));
+        auto *preview = window.findChild<QTextBrowser *>(QStringLiteral("documentPreview"));
+        QVERIFY(preview);
+        QTRY_VERIFY_WITH_TIMEOUT(preview->toPlainText().contains(
+            QStringLiteral("Preview Home")), 3000);
+        QVERIFY(preview->toPlainText().contains(
+            QStringLiteral("Literal <script>alert(1)</script> remains bold text")));
+        QVERIFY(preview->toPlainText().contains(QStringLiteral("int value = 7;")));
+        QVERIFY(!preview->toPlainText().contains(QStringLiteral("aliases:")));
+        QVERIFY(!preview->toPlainText().contains(QStringLiteral("**Preview**")));
+        QVERIFY(session.preview().frontmatterPresent);
+        QCOMPARE(session.preview().frontmatterTitle,
+                 QStringLiteral("Preview Metadata"));
+        QCOMPARE(session.preview().blocks.first().runs.first().kind,
+                 QStringLiteral("strong"));
+        QTextCursor bold = preview->document()->find(QStringLiteral("bold"));
+        QTextCursor italic = preview->document()->find(QStringLiteral("Home"));
+        QTextCursor code = preview->document()->find(QStringLiteral("item"));
+        QTextCursor link = preview->document()->find(QStringLiteral("Guide"));
+        QVERIFY(!bold.isNull() && bold.charFormat().fontWeight() >= QFont::Bold);
+        QVERIFY(!italic.isNull() && italic.charFormat().fontItalic());
+        QVERIFY(!code.isNull() && code.charFormat().fontFixedPitch());
+        QVERIFY(!link.isNull() && link.charFormat().fontUnderline());
+        QVERIFY(!link.charFormat().isAnchor());
+        QVERIFY(link.charFormat().toolTip().isEmpty());
+        QCOMPARE(readFile(source), original);
+
+        const QString changed = QStringLiteral(
+            "# Editor-approved preview\n\nUnsaved 🚀 content.\n");
+        QSignalSpy operation(&session, &KnowledgeSession::operationFinished);
+        previewChanged.clear();
+        session.stageDisplayText(changed);
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QVERIFY(session.dirty());
+        QVERIFY(!session.canOpenGraph());
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable()
+            && session.preview().sourceSha256 == sha256(changed.toUtf8()), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(preview->toPlainText().contains(
+            QStringLiteral("Editor-approved preview")), 3000);
+
+        operation.clear();
+        previewChanged.clear();
+        session.stageDisplayText(QString());
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable()
+            && session.preview().sourceSha256 == sha256(QByteArray()), 10000);
+        QVERIFY(session.preview().blocks.isEmpty());
+        QVERIFY(preview->toPlainText().isEmpty());
+        QCOMPARE(readFile(source), original);
+    }
+
+    void incompatibleDocPreviewFailsClosedWithoutWriting() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString realDoc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString source = vault + QStringLiteral("/Home.md");
+        const QByteArray original("# Home\n");
+        QVERIFY(writeFile(source, original));
+        const QString fakeDoc = temporary.path() + QStringLiteral("/fake-doc");
+        const QString capturedPreview = temporary.path() + QStringLiteral("/preview-path");
+        const QByteArray script =
+            "#!/bin/sh\n"
+            "if [ \"$1\" = present ]; then\n"
+            "  printf '%s\\n' \"$2\" >\"$SYNAPSE_PREVIEW_PATH\"\n"
+            "  printf '%s\\n' '{\"schema\":\"synapse.doc.presentation/v2\"}'\n"
+            "else\n"
+            "  exec \"$SYNAPSE_TEST_REAL_DOC\" \"$@\"\n"
+            "fi\n";
+        QVERIFY(writeFile(fakeDoc, script));
+        QVERIFY(QFile::setPermissions(fakeDoc, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment realDocEnvironment("SYNAPSE_TEST_REAL_DOC", realDoc.toUtf8());
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", fakeDoc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        ScopedEnvironment previewPathEnvironment("SYNAPSE_PREVIEW_PATH",
+                                                  capturedPreview.toUtf8());
+
+        KnowledgeSession session(knowledge, editor, fakeDoc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy previewChanged(&session, &KnowledgeSession::previewChanged);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(!initial.first().first().toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(session.statusMessageId(),
+            QStringLiteral("synapse.knowledge.status.preview-error"), 10000);
+        QVERIFY(!previewChanged.isEmpty());
+        QVERIFY(!session.previewAvailable());
+        QCOMPARE(session.currentNoteId(), QStringLiteral("Home.md"));
+        const QString previewPath = QString::fromUtf8(readFile(capturedPreview)).trimmed();
+        QVERIFY(!previewPath.isEmpty());
+        QVERIFY(!QFileInfo::exists(previewPath));
+        QCOMPARE(readFile(source), original);
+    }
+
+    void hostileDocPreviewPacketsFailClosed() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString realDoc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString source = vault + QStringLiteral("/Home.md");
+        const QByteArray original("# Home\n");
+        QVERIFY(writeFile(source, original));
+        const QString packetPath = temporary.path() + QStringLiteral("/packet.json");
+        const QString fakeDoc = temporary.path() + QStringLiteral("/packet-doc");
+        QVERIFY(writeFile(fakeDoc, QByteArray(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = present ] && [ -f \"$SYNAPSE_DOC_PACKET\" ]; then\n"
+            "  exec /usr/bin/cat \"$SYNAPSE_DOC_PACKET\"\n"
+            "else\n"
+            "  exec \"$SYNAPSE_TEST_REAL_DOC\" \"$@\"\n"
+            "fi\n")));
+        QVERIFY(QFile::setPermissions(fakeDoc, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment realDocEnvironment("SYNAPSE_TEST_REAL_DOC", realDoc.toUtf8());
+        ScopedEnvironment packetEnvironment("SYNAPSE_DOC_PACKET", packetPath.toUtf8());
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", fakeDoc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+
+        KnowledgeSession session(knowledge, editor, fakeDoc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QVERIFY(session.previewAvailable());
+
+        QSignalSpy operation(&session, &KnowledgeSession::operationFinished);
+        QSignalSpy previewChanged(&session, &KnowledgeSession::previewChanged);
+        for (int round = 0; round < 75; ++round) {
+            const QByteArray raw = QStringLiteral("# Round %1 🚀\n").arg(round).toUtf8();
+            const QString text = QStringLiteral("Round %1 🚀").arg(round);
+            const int textEnd = raw.size() - 1;
+            QJsonObject run{{QStringLiteral("kind"), QStringLiteral("text")},
+                {QStringLiteral("text"), text},
+                {QStringLiteral("target"), QString()},
+                {QStringLiteral("heading"), QString()},
+                {QStringLiteral("block"), QString()},
+                {QStringLiteral("external"), false},
+                {QStringLiteral("startByte"), 2},
+                {QStringLiteral("endByte"), textEnd},
+                {QStringLiteral("textStartByte"), 2},
+                {QStringLiteral("textEndByte"), textEnd}};
+            QJsonObject block{{QStringLiteral("kind"), QStringLiteral("heading")},
+                {QStringLiteral("level"), 1},
+                {QStringLiteral("generated"), false},
+                {QStringLiteral("text"), text},
+                {QStringLiteral("target"), QString()},
+                {QStringLiteral("info"), QString()},
+                {QStringLiteral("startByte"), 0},
+                {QStringLiteral("endByte"), raw.size()},
+                {QStringLiteral("textStartByte"), 2},
+                {QStringLiteral("textEndByte"), textEnd},
+                {QStringLiteral("runs"), QJsonArray{run}}};
+            QJsonObject frontmatter{{QStringLiteral("present"), false},
+                {QStringLiteral("startByte"), 0},
+                {QStringLiteral("endByte"), 0},
+                {QStringLiteral("title"), QString()}};
+            QJsonObject packet{{QStringLiteral("schema"),
+                                QStringLiteral("synapse.doc.presentation/v1")},
+                {QStringLiteral("format"), QStringLiteral("markdown")},
+                {QStringLiteral("title"), QStringLiteral("Round")},
+                {QStringLiteral("sourceSha256"), sha256(raw)},
+                {QStringLiteral("sourceBytes"), raw.size()},
+                {QStringLiteral("frontmatter"), frontmatter},
+                {QStringLiteral("warnings"), 0},
+                {QStringLiteral("blocks"), QJsonArray{block}}};
+            switch (round % 15) {
+            case 0:
+                packet.insert(QStringLiteral("schema"),
+                              QStringLiteral("synapse.doc.presentation/v2"));
+                break;
+            case 1:
+                packet.insert(QStringLiteral("unexpected"), true);
+                break;
+            case 2:
+                packet.insert(QStringLiteral("sourceSha256"), QString(64, QLatin1Char('0')));
+                break;
+            case 3:
+                block.insert(QStringLiteral("kind"), QStringLiteral("executable-html"));
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 4:
+                block.insert(QStringLiteral("level"), 0);
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 5:
+                block.insert(QStringLiteral("unexpected"), QStringLiteral("value"));
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 6:
+                run.insert(QStringLiteral("kind"), QStringLiteral("raw-html"));
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 7:
+                run.insert(QStringLiteral("unexpected"), true);
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 8:
+                run.insert(QStringLiteral("text"), QStringLiteral("stale"));
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 9:
+                run.insert(QStringLiteral("textEndByte"), textEnd - 1);
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 10:
+                block.insert(QStringLiteral("generated"), true);
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 11:
+                frontmatter.insert(QStringLiteral("present"), true);
+                frontmatter.insert(QStringLiteral("endByte"), 1);
+                packet.insert(QStringLiteral("frontmatter"), frontmatter);
+                break;
+            case 12:
+                run.insert(QStringLiteral("external"), true);
+                block.insert(QStringLiteral("runs"), QJsonArray{run});
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 13:
+                block.insert(QStringLiteral("text"), QStringLiteral("mismatch"));
+                packet.insert(QStringLiteral("blocks"), QJsonArray{block});
+                break;
+            case 14:
+                packet.insert(QStringLiteral("blocks"), QJsonArray());
+                break;
+            }
+            QVERIFY(writeFile(packetPath,
+                QJsonDocument(packet).toJson(QJsonDocument::Compact) + '\n'));
+            operation.clear();
+            previewChanged.clear();
+            session.stageDisplayText(QString::fromUtf8(raw));
+            QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 10000);
+            QVERIFY(lastSuccess(operation));
+            QTRY_VERIFY_WITH_TIMEOUT(!previewChanged.isEmpty(), 10000);
+            QVERIFY(!session.previewAvailable());
+            QCOMPARE(session.statusMessageId(),
+                     QStringLiteral("synapse.knowledge.status.preview-error"));
+        }
+        QCOMPARE(readFile(source), original);
+    }
+
+    void hostileChartReceiptsFailClosedAndRemoveGraphInput() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString source = vault + QStringLiteral("/Home.md");
+        const QByteArray original("# Home\n");
+        QVERIFY(writeFile(source, original));
+        const QString packetPath = temporary.path() + QStringLiteral("/chart-packet.json");
+        const QString graphPathReceipt = temporary.path() + QStringLiteral("/graph-input-path");
+        QVERIFY(writeFile(packetPath, QByteArray("{}\n")));
+        const QString fakeChart = temporary.path() + QStringLiteral("/packet-chart");
+        QVERIFY(writeFile(fakeChart, QByteArray(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$2\" >\"$SYNAPSE_GRAPH_INPUT_PATH\"\n"
+            "exec /usr/bin/cat \"$SYNAPSE_CHART_PACKET\"\n")));
+        QVERIFY(QFile::setPermissions(fakeChart, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        ScopedEnvironment packetEnvironment("SYNAPSE_CHART_PACKET", packetPath.toUtf8());
+        ScopedEnvironment graphPathEnvironment("SYNAPSE_GRAPH_INPUT_PATH",
+                                                graphPathReceipt.toUtf8());
+
+        KnowledgeSession session(knowledge, editor, doc, fakeChart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(session.canOpenGraph(), 5000);
+        QSignalSpy graphOpened(&session, &KnowledgeSession::graphOpened);
+        for (int round = 0; round < 35; ++round) {
+            QJsonObject packet{{QStringLiteral("schema"),
+                                QStringLiteral("synapse.chart.view/v1")},
+                {QStringLiteral("kind"), QStringLiteral("knowledge-graph")},
+                {QStringLiteral("view"), QStringLiteral("global")},
+                {QStringLiteral("bytes"), 1},
+                {QStringLiteral("sha256"), QString(64, QLatin1Char('0'))},
+                {QStringLiteral("opened"), true}};
+            switch (round % 7) {
+            case 0:
+                packet.insert(QStringLiteral("schema"),
+                              QStringLiteral("synapse.chart.view/v2"));
+                break;
+            case 1:
+                packet.insert(QStringLiteral("unexpected"), true);
+                break;
+            case 2:
+                packet.insert(QStringLiteral("kind"), QStringLiteral("c4"));
+                break;
+            case 3:
+                packet.insert(QStringLiteral("view"), QStringLiteral("local"));
+                break;
+            case 4:
+                packet.insert(QStringLiteral("bytes"), 0);
+                break;
+            case 5:
+                packet.insert(QStringLiteral("sha256"), QStringLiteral("bad"));
+                break;
+            case 6:
+                packet.insert(QStringLiteral("opened"), false);
+                break;
+            }
+            QVERIFY(writeFile(packetPath,
+                QJsonDocument(packet).toJson(QJsonDocument::Compact) + '\n'));
+            graphOpened.clear();
+            QVERIFY(session.canOpenGraph());
+            session.openGraph();
+            QTRY_COMPARE_WITH_TIMEOUT(graphOpened.size(), 1, 15000);
+            QVERIFY(!graphOpened.first().first().toBool());
+            QCOMPARE(session.statusMessageId(),
+                     QStringLiteral("synapse.knowledge.status.graph-error"));
+            const QString graphPath = QString::fromUtf8(
+                readFile(graphPathReceipt)).trimmed();
+            QVERIFY(!graphPath.isEmpty());
+            QVERIFY(!QFileInfo::exists(graphPath));
+        }
+        QCOMPARE(readFile(source), original);
+    }
+
+    void boundedLocalGraphOpensThroughRealSynapseChart() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        const QString runtime = temporary.path() + QStringLiteral("/runtime");
+        const QString commands = temporary.path() + QStringLiteral("/bin");
+        for (const QString &directory : {vault, cache, runtime, commands}) {
+            QVERIFY(QDir().mkpath(directory));
+            QVERIFY(QFile::setPermissions(directory, QFileDevice::ReadOwner
+                | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        const QString home = vault + QStringLiteral("/Home.md");
+        const QString other = vault + QStringLiteral("/Other.md");
+        const QByteArray homeBytes("# Home\n\n[[Other]]\n");
+        const QByteArray otherBytes("# Other\n\n[[Home]]\n");
+        QVERIFY(writeFile(home, homeBytes));
+        QVERIFY(writeFile(other, otherBytes));
+        const QString openedReceipt = temporary.path() + QStringLiteral("/opened-path");
+        const QString opener = commands + QStringLiteral("/xdg-open");
+        QVERIFY(writeFile(opener, QByteArray(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >\"$SYNAPSE_GRAPH_OPENED\"\n")));
+        QVERIFY(QFile::setPermissions(opener, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        ScopedEnvironment runtimeEnvironment("XDG_RUNTIME_DIR", runtime.toUtf8());
+        ScopedEnvironment pathEnvironment("PATH", commands.toUtf8());
+        ScopedEnvironment openedEnvironment("SYNAPSE_GRAPH_OPENED",
+                                             openedReceipt.toUtf8());
+
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy graphOpened(&session, &KnowledgeSession::graphOpened);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(session.canOpenGraph(), 5000);
+        session.openGraph();
+        QTRY_COMPARE_WITH_TIMEOUT(graphOpened.size(), 1, 30000);
+        QVERIFY(graphOpened.first().first().toBool());
+        QCOMPARE(session.statusMessageId(),
+                 QStringLiteral("synapse.knowledge.status.graph-opened"));
+        const QString artifact = QString::fromUtf8(readFile(openedReceipt)).trimmed();
+        QVERIFY(artifact.startsWith(runtime + QStringLiteral("/synapse-chart/")));
+        const QFileInfo artifactInfo(artifact);
+        QVERIFY(artifactInfo.isFile());
+        QVERIFY(!artifactInfo.isSymLink());
+        QVERIFY(!(artifactInfo.permissions() & (QFileDevice::WriteGroup
+                                                | QFileDevice::WriteOther)));
+        const QByteArray html = readFile(artifact);
+        QVERIFY(html.startsWith("<!doctype html>"));
+        QVERIFY(!html.contains("src=\"http"));
+        QVERIFY(!html.contains("href=\"http"));
+        QVERIFY(!html.contains("fetch("));
+        QVERIFY(!html.contains("XMLHttpRequest"));
+        QVERIFY(!html.contains("WebSocket"));
+        QVERIFY(!html.contains(vault.toUtf8()));
+        QCOMPARE(readFile(home), homeBytes);
+        QCOMPARE(readFile(other), otherBytes);
+    }
+
+    void incompatibleChartReceiptFailsClosed() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QString source = vault + QStringLiteral("/Home.md");
+        const QByteArray original("# Home\n");
+        QVERIFY(writeFile(source, original));
+        const QString fakeChart = temporary.path() + QStringLiteral("/fake-chart");
+        const QString capturedGraph = temporary.path() + QStringLiteral("/graph-path");
+        QVERIFY(writeFile(fakeChart, QByteArray(
+            "#!/bin/sh\nprintf '%s\\n' \"$2\" >\"$SYNAPSE_GRAPH_PATH\"\n"
+            "printf '%s\\n' '{\"schema\":\"synapse.chart.view/v2\"}'\n")));
+        QVERIFY(QFile::setPermissions(fakeChart, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        ScopedEnvironment graphPathEnvironment("SYNAPSE_GRAPH_PATH",
+                                                capturedGraph.toUtf8());
+
+        KnowledgeSession session(knowledge, editor, doc, fakeChart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy graphOpened(&session, &KnowledgeSession::graphOpened);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(session.canOpenGraph(), 5000);
+        session.openGraph();
+        QTRY_COMPARE_WITH_TIMEOUT(graphOpened.size(), 1, 15000);
+        QVERIFY(!graphOpened.first().first().toBool());
+        QCOMPARE(session.statusMessageId(),
+                 QStringLiteral("synapse.knowledge.status.graph-error"));
+        const QString graphPath = QString::fromUtf8(readFile(capturedGraph)).trimmed();
+        QVERIFY(!graphPath.isEmpty());
+        QVERIFY(!QFileInfo::exists(graphPath));
+        QCOMPARE(readFile(source), original);
+    }
+
+    void immediateWidgetSaveFlushesPendingText() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editorProvider = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        qputenv("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        const QString source = vault + QStringLiteral("/Home.md");
+        QVERIFY(writeFile(source, QByteArray("# Home\n")));
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editorProvider, doc,
+            qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART"));
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy refreshed(&session, &KnowledgeSession::indexRefreshed);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        auto *editor = window.findChild<QPlainTextEdit *>(QStringLiteral("sourceEditor"));
+        auto *save = window.findChild<QAction *>(QStringLiteral("saveAction"));
+        QVERIFY(editor);
+        QVERIFY(save);
+        editor->setPlainText(QStringLiteral("# Saved immediately\n"));
+        QVERIFY(save->isEnabled());
+        save->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(readFile(source), QByteArray("# Saved immediately\n"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!refreshed.isEmpty(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
+        QVERIFY(!session.dirty());
+        QVERIFY(!session.conflicted());
+    }
+
+    void losslessEditUndoRedoSaveAndConflict() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        QVERIFY2(QFileInfo(knowledge).isExecutable(), "Knowledge test provider unavailable");
+        QVERIFY2(QFileInfo(editor).isExecutable(), "Editor test provider unavailable");
+        QVERIFY2(QFileInfo(doc).isExecutable(), "Doc test provider unavailable");
+
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        qputenv("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        qputenv("HOME", temporary.path().toUtf8());
+
+        const QString home = vault + QStringLiteral("/Home.md");
+        const QString other = vault + QStringLiteral("/Other.md");
+        const QString crlf = vault + QStringLiteral("/CRLF.md");
+        const QString hostile = vault + QStringLiteral("/semi;touch OWNED.md");
+        QVERIFY(writeFile(home, QByteArray("# Knowledge Home\n\n[[Other]]\n")));
+        QVERIFY(writeFile(other, QByteArray("# Other\n\n[[Home]]\n")));
+        const QByteArray crlfOriginal(
+            "\xef\xbb\xbf# CRLF\r\nLine \xf0\x9f\x98\x80\r\n");
+        QVERIFY(writeFile(crlf, crlfOriginal));
+        QVERIFY(writeFile(hostile, QByteArray("# Hostile name\n")));
+
+        KnowledgeSession session(knowledge, editor, doc,
+            qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART"));
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 15000);
+        QVERIFY(initial.first().first().toBool());
+        QCOMPARE(session.notes()->rowCount(), 4);
+        QCOMPARE(session.currentNoteId(), QStringLiteral("Home.md"));
+        QCOMPARE(session.displayText(), QStringLiteral("# Knowledge Home\n\n[[Other]]\n"));
+        QVERIFY(!session.dirty());
+
+        QSignalSpy operation(&session, &KnowledgeSession::operationFinished);
+        QString edited = session.displayText();
+        edited.replace(QStringLiteral("Knowledge Home"), QStringLiteral("Knowledge Hub"));
+        session.stageDisplayText(edited);
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QVERIFY(session.dirty());
+        QVERIFY(session.canUndo());
+        QCOMPARE(readFile(home), QByteArray("# Knowledge Home\n\n[[Other]]\n"));
+
+        operation.clear();
+        session.undo();
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QVERIFY(!session.dirty());
+        QVERIFY(session.canRedo());
+        QCOMPARE(session.displayText(), QStringLiteral("# Knowledge Home\n\n[[Other]]\n"));
+
+        operation.clear();
+        session.redo();
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QVERIFY(session.dirty());
+        QCOMPARE(session.displayText(), edited);
+
+        QSignalSpy refreshed(&session, &KnowledgeSession::indexRefreshed);
+        operation.clear();
+        session.save();
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 15000);
+        QVERIFY(lastSuccess(operation));
+        QCOMPARE(readFile(home), edited.toUtf8());
+        QTRY_VERIFY_WITH_TIMEOUT(!refreshed.isEmpty(), 15000);
+        QCOMPARE(refreshed.last().at(0).toInt(), 1);
+        QCOMPARE(refreshed.last().at(1).toInt(), 3);
+        QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
+        QVERIFY(!session.dirty());
+
+        operation.clear();
+        QVERIFY(session.openNote(QStringLiteral("CRLF.md")));
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QCOMPARE(session.displayText(), QStringLiteral("# CRLF\nLine 😀\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable()
+            && session.preview().sourceSha256 == sha256(crlfOriginal), 10000);
+        QString crlfEdited = session.displayText();
+        crlfEdited.replace(QStringLiteral("Line 😀"), QStringLiteral("Changed 🚀"));
+        operation.clear();
+        session.stageDisplayText(crlfEdited);
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        operation.clear();
+        session.save();
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 15000);
+        QVERIFY(lastSuccess(operation));
+        const QByteArray crlfChanged(
+            "\xef\xbb\xbf# CRLF\r\nChanged \xf0\x9f\x9a\x80\r\n");
+        QCOMPARE(readFile(crlf), crlfChanged);
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable()
+            && session.preview().sourceSha256 == sha256(crlfChanged), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
+
+        operation.clear();
+        QString pending = session.displayText();
+        pending.replace(QStringLiteral("Changed"), QStringLiteral("Pending"));
+        session.stageDisplayText(pending);
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QVERIFY(session.dirty());
+        const QByteArray external("# External\r\nAuthority\r\n");
+        QVERIFY(writeFile(crlf, external));
+        QTRY_VERIFY_WITH_TIMEOUT(session.conflicted(), 6000);
+        QVERIFY(!session.canOpenGraph());
+        session.save();
+        QTest::qWait(150);
+        QCOMPARE(readFile(crlf), external);
+
+        operation.clear();
+        session.reload();
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 15000);
+        QVERIFY(lastSuccess(operation));
+        QCOMPARE(session.displayText(), QStringLiteral("# External\nAuthority\n"));
+        QVERIFY(!session.conflicted());
+        QVERIFY(!session.dirty());
+
+        operation.clear();
+        QVERIFY(session.openNote(QStringLiteral("semi;touch OWNED.md")));
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 8000);
+        QVERIFY(lastSuccess(operation));
+        QVERIFY(!QFileInfo::exists(temporary.path() + QStringLiteral("/OWNED")));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/OWNED")));
+    }
+
+    void incompatibleKnowledgeSchemaFailsClosed() {
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(writeFile(vault + QStringLiteral("/Home.md"), QByteArray("# Home\n")));
+        const QString fake = temporary.path() + QStringLiteral("/fake-knowledge");
+        QVERIFY(writeFile(fake, QByteArray(
+            "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"synapse.knowledge.notes/v2\"}'\n")));
+        QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+            | QFileDevice::ExeOwner));
+        KnowledgeSession session(fake, editor,
+            qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC"),
+            qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART"));
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault);
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 5000);
+        QVERIFY(!initial.first().first().toBool());
+        QCOMPARE(session.notes()->rowCount(), 0);
+        QCOMPARE(readFile(vault + QStringLiteral("/Home.md")), QByteArray("# Home\n"));
+    }
+
+    void malformedPostWriteReceiptForcesConflict() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        qputenv("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        qputenv("SYNAPSE_TEST_REAL_EDITOR", editor.toUtf8());
+        const QString source = vault + QStringLiteral("/Home.md");
+        QVERIFY(writeFile(source, QByteArray("# Home\n")));
+
+        const QString fake = temporary.path() + QStringLiteral("/post-write-editor");
+        const QByteArray script =
+            "#!/bin/sh\n"
+            "write=0\n"
+            "for argument in \"$@\"; do [ \"$argument\" = --write ] && write=1; done\n"
+            "if [ \"$1\" = apply ] && [ $write = 1 ]; then\n"
+            "  \"$SYNAPSE_TEST_REAL_EDITOR\" \"$@\" >/dev/null || exit $?\n"
+            "  printf '%s\\n' '{\"schema\":\"synapse.editor.result/v2\"}'\n"
+            "else\n"
+            "  exec \"$SYNAPSE_TEST_REAL_EDITOR\" \"$@\"\n"
+            "fi\n";
+        QVERIFY(writeFile(fake, script));
+        QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+            | QFileDevice::ExeOwner));
+
+        KnowledgeSession session(knowledge, fake, doc,
+            qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART"));
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QSignalSpy operation(&session, &KnowledgeSession::operationFinished);
+        session.stageDisplayText(QStringLiteral("# Changed\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 5000);
+        QVERIFY(lastSuccess(operation));
+        operation.clear();
+        session.save();
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 10000);
+        QVERIFY(!lastSuccess(operation));
+        QVERIFY(session.conflicted());
+        QCOMPARE(readFile(source), QByteArray("# Changed\n"));
+        QVERIFY(!session.canSave());
+    }
+
+    void incompatibleEditorResultCannotWrite() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        qputenv("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        qputenv("SYNAPSE_KNOWLEDGE_CACHE_HOME", cache.toUtf8());
+        const QString source = vault + QStringLiteral("/Home.md");
+        const QByteArray original("# Home\n");
+        QVERIFY(writeFile(source, original));
+
+        const QString fake = temporary.path() + QStringLiteral("/fake-editor");
+        QByteArray script = "#!/bin/sh\nif [ \"$1\" = apply ]; then\n"
+            " printf '%s\\n' '{\"schema\":\"synapse.editor.result/v2\"}'\n"
+            "else\n exec \"$SYNAPSE_TEST_REAL_EDITOR\" \"$@\"\nfi\n";
+        QVERIFY(writeFile(fake, script));
+        QVERIFY(QFile::setPermissions(fake, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+            | QFileDevice::ExeOwner));
+        qputenv("SYNAPSE_TEST_REAL_EDITOR", editor.toUtf8());
+
+        KnowledgeSession session(knowledge, fake, doc,
+            qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART"));
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QSignalSpy operation(&session, &KnowledgeSession::operationFinished);
+        session.stageDisplayText(QStringLiteral("# Changed\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(!operation.isEmpty(), 5000);
+        QVERIFY(!lastSuccess(operation));
+        QCOMPARE(readFile(source), original);
+        QVERIFY(!session.dirty());
+    }
+};
+
+QTEST_MAIN(GuiSessionTest)
+#include "test_gui_session.moc"

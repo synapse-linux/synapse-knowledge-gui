@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef SYNAPSE_KNOWLEDGE_GUI_SESSION_H
+#define SYNAPSE_KNOWLEDGE_GUI_SESSION_H
+
+#include "doc_preview.h"
+#include "models.h"
+
+#include <QByteArray>
+#include <QJsonArray>
+#include <QObject>
+#include <QString>
+#include <QTemporaryDir>
+
+#include <functional>
+
+class QJsonObject;
+
+class KnowledgeSession final : public QObject {
+    Q_OBJECT
+
+public:
+    explicit KnowledgeSession(QString knowledgeProvider, QString editorProvider,
+                              QString docProvider, QString chartProvider,
+                              QObject *parent = nullptr);
+
+    NoteModel *notes();
+    BacklinkModel *backlinks();
+    QString vaultPath() const;
+    QString currentNoteId() const;
+    QString currentTitle() const;
+    QString currentStatus() const;
+    QString displayText() const;
+    QString statusMessageId() const;
+    QString statusArgument() const;
+    bool busy() const;
+    bool dirty() const;
+    bool conflicted() const;
+    bool canUndo() const;
+    bool canRedo() const;
+    bool canSave() const;
+    bool canOpenGraph() const;
+    bool previewAvailable() const;
+    const DocumentPreview &preview() const;
+
+    void openVault(const QString &path, const QString &initialNote = QString());
+    bool openNote(const QString &id, bool discardChanges = false);
+    bool openNoteRow(int row, bool discardChanges = false);
+    void stageDisplayText(const QString &text);
+    void undo();
+    void redo();
+    void save();
+    void reload();
+    void refreshNotes();
+    void openGraph();
+
+signals:
+    void notesChanged();
+    void documentChanged(const QString &text);
+    void stateChanged();
+    void statusChanged();
+    void initialLoadFinished(bool success);
+    void operationFinished(bool success);
+    void indexRefreshed(int refreshedNotes, int reusedNotes);
+    void previewChanged();
+    void graphOpened(bool success);
+
+private:
+    enum class PlanAction { Replace, Undo, Redo, Save };
+
+    using JsonCallback = std::function<void(int, const QJsonObject &, const QString &)>;
+
+    void runJson(const QString &program, const QStringList &arguments,
+                 int outputLimit, int timeoutMs, JsonCallback callback,
+                 bool affectsBusy = true);
+    void loadNotes(const QString &preferredNote, bool initial);
+    bool parseNotes(const QJsonObject &object, QVector<NoteModel::Record> *records,
+                    QString *vaultSha256) const;
+    void loadDocument(const QString &id, bool initial = false);
+    bool parseDocument(const QJsonObject &object, QByteArray *raw,
+                       QString *sha256) const;
+    void loadBacklinks();
+    bool parseBacklinks(const QJsonObject &object,
+                        QVector<BacklinkModel::Record> *records) const;
+    void requestPreview();
+    void runPendingPreview();
+    bool parsePreview(const QJsonObject &object, const QByteArray &expectedRaw,
+                      const QString &expectedSha, DocumentPreview *preview) const;
+    bool parseGraph(const QJsonObject &object, const QString &scope,
+                    int depth) const;
+    bool parseChartView(const QJsonObject &object) const;
+    bool writeDerivedFile(const QString &name, const QByteArray &content,
+                          QString *pathOut) const;
+    bool appendReplaceForDisplay(const QString &text);
+    void appendHistoryOperation(PlanAction action);
+    void runPlan(PlanAction action);
+    bool writePlanFile(QString *pathOut);
+    bool parseResult(const QJsonObject &object, bool expectWrite,
+                     QByteArray *rawOut, QString *shaOut,
+                     bool *changedOut, bool *wroteOut,
+                     int *undoDepthOut, int *redoDepthOut) const;
+    void refreshIndexAfterSave();
+    void startWatcher();
+    bool parseWatch(const QJsonObject &object, bool *changed) const;
+    void setConflict();
+    void setBusy(bool value);
+    void setStatus(const QString &messageId, const QString &argument = QString());
+    QString sourcePath(const QString &id) const;
+    static bool validRelativeId(const QString &id);
+    static bool validSha256(const QString &value);
+    static bool exactKeys(const QJsonObject &object, const QStringList &keys);
+
+    QString knowledgeProvider_;
+    QString editorProvider_;
+    QString docProvider_;
+    QString chartProvider_;
+    QString vaultPath_;
+    QString vaultSha256_;
+    NoteModel notes_;
+    BacklinkModel backlinks_;
+    QString currentNoteId_;
+    QString currentTitle_;
+    QString currentStatus_;
+    QByteArray baseRaw_;
+    QByteArray currentRaw_;
+    QString baseSha256_;
+    QString currentSha256_;
+    QString displayText_;
+    QJsonArray operations_;
+    int undoDepth_ = 0;
+    int redoDepth_ = 0;
+    bool busy_ = false;
+    bool dirty_ = false;
+    bool conflicted_ = false;
+    bool initialSignalled_ = false;
+    QString statusMessageId_;
+    QString statusArgument_;
+    QString pendingPreferredNote_;
+    quint64 loadRevision_ = 0;
+    quint64 watchRevision_ = 0;
+    DocumentPreview preview_;
+    bool previewAvailable_ = false;
+    bool previewRunning_ = false;
+    bool previewPending_ = false;
+    bool initialAwaitingPreview_ = false;
+    bool derivedDirectorySafe_ = false;
+    quint64 previewRevision_ = 0;
+    quint64 graphRevision_ = 0;
+    QTemporaryDir planDirectory_;
+    QTemporaryDir derivedDirectory_;
+};
+
+#endif

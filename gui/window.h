@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef SYNAPSE_KNOWLEDGE_GUI_WINDOW_H
+#define SYNAPSE_KNOWLEDGE_GUI_WINDOW_H
+
+#include <QMainWindow>
+
+class QAction;
+class QCloseEvent;
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QListView;
+class QPlainTextEdit;
+class QSortFilterProxyModel;
+class QTabWidget;
+class QTextBrowser;
+class QTimer;
+class KnowledgeSession;
+class LocalizationManager;
+
+class KnowledgeWindow final : public QMainWindow {
+public:
+    KnowledgeWindow(KnowledgeSession *session, LocalizationManager *localization,
+                    QWidget *parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    bool confirmDiscard();
+    bool hasPendingEdit() const;
+    void selectCurrentNote();
+    void updateDocument(const QString &text);
+    void updatePreview();
+    void updateState();
+    void updateStatus();
+    void retranslate();
+
+    KnowledgeSession *session_ = nullptr;
+    LocalizationManager *localization_ = nullptr;
+    QSortFilterProxyModel *noteFilter_ = nullptr;
+    QLineEdit *search_ = nullptr;
+    QListView *notes_ = nullptr;
+    QListView *backlinks_ = nullptr;
+    QLabel *notesLabel_ = nullptr;
+    QLabel *backlinksLabel_ = nullptr;
+    QLabel *documentLabel_ = nullptr;
+    QLabel *banner_ = nullptr;
+    QLabel *localeLabel_ = nullptr;
+    QPlainTextEdit *editor_ = nullptr;
+    QTextBrowser *preview_ = nullptr;
+    QTabWidget *documentTabs_ = nullptr;
+    QComboBox *localeBox_ = nullptr;
+    QAction *saveAction_ = nullptr;
+    QAction *undoAction_ = nullptr;
+    QAction *redoAction_ = nullptr;
+    QAction *reloadAction_ = nullptr;
+    QAction *graphAction_ = nullptr;
+    QTimer *editTimer_ = nullptr;
+    bool applyingDocument_ = false;
+    bool selectingDocument_ = false;
+    bool pendingSave_ = false;
+};
+
+#endif

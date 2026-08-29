@@ -1,0 +1,38 @@
+# Process contracts
+
+Every consumed schema major is exact. Extra keys and partially understood
+packets are rejected.
+
+## Synapse Knowledge
+
+- `synapse.knowledge.notes/v1` supplies the bounded note inventory and source
+  identities.
+- `synapse.knowledge.backlinks/v1` supplies source-ranged backlink occurrences.
+- `synapse.knowledge.graph/v1` supplies a saved-source, depth-bounded local graph
+  for delegation to Synapse Chart.
+
+The client validates vault identity, relative note IDs, source hashes and sizes,
+status values, aggregate counts and all nested values before updating a model.
+
+## Synapse Doc
+
+`synapse.doc.presentation/v1` must match the exact current Editor-approved raw
+bytes by size and SHA-256. Frontmatter, block and inline-run shapes, UTF-8 ranges,
+source payloads, ordering, coverage and warnings are validated before native Qt
+formatting. Targets are not activated as anchors or rich-text tooltips.
+
+## Synapse Editor
+
+The client consumes `synapse.editor.document/v1`, `plan/v1`, `result/v1` and
+`watch/v1`. Raw source bytes remain authoritative. A mutation requires explicit
+user save, an exact base hash and a verified post-write receipt. An ambiguous
+post-write result becomes a conflict rather than a retry.
+
+## Synapse Chart
+
+The client accepts only `synapse.chart.view/v1` for a knowledge graph with the
+expected view, bounded artifact identity and `opened=true`. Artifact paths are
+not returned to the GUI contract.
+
+Provider override paths and test-only screenshot/timeout options are CLI host
+configuration, never values obtained from a contract, translation or widget.
