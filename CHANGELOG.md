@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.1.0-alpha.1 - Unreleased
+## 0.1.0-alpha.2 - Unreleased
+
+- Consume exact `synapse.knowledge.search/v1` results from the separate C17
+  provider after a bounded 300 ms desktop debounce.
+- Validate vault identity, query echo, source identity, result ordering, limits
+  and exact UTF-8 snippet/match ranges before updating the Qt model.
+- Replace the former in-memory title filter with ranked saved-vault full-text
+  results while retaining note navigation and unsaved-edit confirmation.
+- Fail closed on stale, malformed, duplicate or unknown-major search packets.
+
+## 0.1.0-alpha.1
 
 - Extract the Qt 6 desktop client from the authoritative C17 Synapse Knowledge
   repository into an independently buildable and removable project.

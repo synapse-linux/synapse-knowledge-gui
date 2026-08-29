@@ -6,8 +6,8 @@ index, graph or write authority.
 
 The authoritative providers remain separate executables:
 
-- `synapse-knowledge`: C17 vault inventory, note metadata, backlinks and graph
-  projection;
+- `synapse-knowledge`: C17 vault inventory, private contentless full-text search,
+  note metadata, backlinks and graph projection;
 - `synapse-doc`: Markdown presentation contracts;
 - `synapse-editor`: lossless preview, history, watch and explicit atomic writes;
 - `synapse-chart`: validated graph layout and interactive rendering.
@@ -42,9 +42,12 @@ Production discovery uses the installed sibling executable or `/usr/bin`.
 ## Security boundary
 
 - Vault-relative IDs remain opaque presentation identities.
-- Provider output, source text and translations never become executable input.
+- Provider output, search queries, source text and translations never become
+  executable input.
 - The client never parses Markdown or writes a note directly.
 - All provider processes have bounded output, timeouts and whole-group teardown.
+- Full-text results are exact-major packets with source-hash-bound snippet ranges;
+  the GUI neither opens SQLite nor implements a second search engine.
 - Preview uses native Qt text formatting without document HTML or remote media.
 - Graph input and preview snapshots are private temporary files removed after use.
 

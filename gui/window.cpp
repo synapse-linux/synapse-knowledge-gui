@@ -18,6 +18,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStatusBar>
@@ -92,7 +93,9 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     leftLayout->setContentsMargins(10, 10, 6, 10);
     notesLabel_ = new QLabel(left);
     search_ = new QLineEdit(left);
+    search_->setObjectName(QStringLiteral("vaultSearch"));
     notes_ = new QListView(left);
+    notes_->setObjectName(QStringLiteral("noteList"));
     notes_->setSelectionMode(QAbstractItemView::SingleSelection);
     notes_->setUniformItemSizes(true);
     notes_->setTextElideMode(Qt::ElideMiddle);
@@ -160,24 +163,22 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     editTimer_ = new QTimer(this);
     editTimer_->setSingleShot(true);
     editTimer_->setInterval(90);
+    searchTimer_ = new QTimer(this);
+    searchTimer_->setSingleShot(true);
+    searchTimer_->setInterval(300);
 
     connect(search_, &QLineEdit::textChanged, this, [this](const QString &text) {
-        noteFilter_->setFilterFixedString(text.left(255));
-    });
-    connect(notes_->selectionModel(), &QItemSelectionModel::currentChanged, this,
-            [this](const QModelIndex &current) {
-        if (selectingDocument_ || !current.isValid()) return;
-        const QModelIndex source = noteFilter_->mapToSource(current);
-        const QString id = session_->notes()->data(source, NoteModel::IdRole).toString();
-        if (id == session_->currentNoteId()) return;
-        if ((session_->dirty() || hasPendingEdit()) && !confirmDiscard()) {
-            selectCurrentNote();
-            return;
+        if (text.trimmed().isEmpty()) {
+            searchTimer_->stop();
+            session_->clearSearch();
+        } else {
+            searchTimer_->start();
         }
-        editTimer_->stop();
-        pendingSave_ = false;
-        if (!session_->openNote(id, true)) selectCurrentNote();
     });
+    connect(searchTimer_, &QTimer::timeout, this, [this]() {
+        session_->searchVault(search_->text());
+    });
+    bindNoteSelection();
     connect(backlinks_, &QListView::doubleClicked, this, [this](const QModelIndex &index) {
         const QString id = session_->backlinks()->data(index, BacklinkModel::SourceRole).toString();
         if ((session_->dirty() || hasPendingEdit()) && !confirmDiscard()) return;
@@ -230,6 +231,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
         selectCurrentNote();
         updateState();
     });
+    connect(session_, &KnowledgeSession::searchResultsChanged,
+            this, &KnowledgeWindow::showSearchResults);
     connect(session_, &KnowledgeSession::indexRefreshed, this,
             [this](int refreshed, int reused) {
         statusBar()->showMessage(localization_->text(
@@ -280,15 +283,77 @@ bool KnowledgeWindow::confirmDiscard() {
     return dialog.clickedButton() == discard;
 }
 
+void KnowledgeWindow::bindNoteSelection() {
+    QObject::disconnect(noteSelectionConnection_);
+    noteSelectionConnection_ = connect(
+        notes_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex &current) {
+        if (selectingDocument_ || !current.isValid()) return;
+        const QString id = selectedNoteId(current);
+        if (id.isEmpty() || id == session_->currentNoteId()) return;
+        if ((session_->dirty() || hasPendingEdit()) && !confirmDiscard()) {
+            selectCurrentNote();
+            return;
+        }
+        editTimer_->stop();
+        pendingSave_ = false;
+        if (!session_->openNote(id, true)) selectCurrentNote();
+    });
+}
+
+QString KnowledgeWindow::selectedNoteId(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    if (usingSearchResults_)
+        return session_->searchResults()->data(
+            index, SearchResultModel::IdRole).toString();
+    const QModelIndex source = noteFilter_->mapToSource(index);
+    return session_->notes()->data(source, NoteModel::IdRole).toString();
+}
+
+void KnowledgeWindow::showSearchResults() {
+    const bool useResults = session_->searchActive();
+    if (usingSearchResults_ != useResults) {
+        usingSearchResults_ = useResults;
+        notes_->setModel(useResults ? static_cast<QAbstractItemModel *>(
+                                      session_->searchResults())
+                                    : static_cast<QAbstractItemModel *>(noteFilter_));
+        notes_->setUniformItemSizes(!useResults);
+        notes_->setWordWrap(useResults);
+        bindNoteSelection();
+    }
+    if (useResults && search_->text() != session_->searchQuery()) {
+        const QSignalBlocker blocker(search_);
+        search_->setText(session_->searchQuery());
+    } else if (!useResults && !search_->text().isEmpty()) {
+        const QSignalBlocker blocker(search_);
+        search_->clear();
+    }
+    selectCurrentNote();
+    updateState();
+}
+
 void KnowledgeWindow::selectCurrentNote() {
-    const int row = session_->notes()->rowForId(session_->currentNoteId());
-    if (row < 0) return;
-    const QModelIndex source = session_->notes()->index(row, 0);
-    const QModelIndex proxy = noteFilter_->mapFromSource(source);
-    if (!proxy.isValid()) return;
+    QModelIndex visible;
+    if (usingSearchResults_) {
+        const int row = session_->searchResults()->rowForId(session_->currentNoteId());
+        if (row >= 0) visible = session_->searchResults()->index(row, 0);
+    } else {
+        const int row = session_->notes()->rowForId(session_->currentNoteId());
+        if (row >= 0) {
+            const QModelIndex source = session_->notes()->index(row, 0);
+            visible = noteFilter_->mapFromSource(source);
+        }
+    }
+    if (!visible.isValid()) {
+        selectingDocument_ = true;
+        notes_->clearSelection();
+        notes_->setCurrentIndex({});
+        selectingDocument_ = false;
+        return;
+    }
     selectingDocument_ = true;
-    notes_->setCurrentIndex(proxy);
-    notes_->scrollTo(proxy);
+    notes_->setCurrentIndex(visible);
+    notes_->scrollTo(visible);
     selectingDocument_ = false;
 }
 

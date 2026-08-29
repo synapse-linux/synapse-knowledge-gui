@@ -35,6 +35,10 @@ constexpr int kMaximumPreviewBlocks = 32768;
 constexpr int kMaximumPreviewRuns = 262144;
 constexpr int kMaximumPreviewTextBytes = 256 * 1024;
 constexpr int kMaximumGraphBytes = 32 * 1024 * 1024;
+constexpr int kMaximumSearchQueryBytes = 256;
+constexpr int kMaximumSearchResults = 50;
+constexpr int kMaximumSearchSnippetBytes = 320;
+constexpr int kMaximumSearchOutput = 2 * 1024 * 1024;
 
 bool boundedString(const QJsonObject &object, const QString &key, int maximumBytes,
                    QString *value) {
@@ -67,6 +71,13 @@ bool boundedInteger(const QJsonObject &object, const QString &key,
     return true;
 }
 
+bool utf8Boundary(const QByteArray &bytes, qint64 offset) {
+    return offset >= 0 && offset <= bytes.size()
+        && (offset == bytes.size()
+            || (static_cast<unsigned char>(bytes.at(static_cast<int>(offset)))
+                & 0xc0U) != 0x80U);
+}
+
 bool stringArray(const QJsonValue &value, int maximumCount, int maximumBytes,
                  QStringList *output) {
     if (!value.isArray()) return false;
@@ -92,7 +103,8 @@ KnowledgeSession::KnowledgeSession(QString knowledgeProvider, QString editorProv
                                    QObject *parent)
     : QObject(parent), knowledgeProvider_(std::move(knowledgeProvider)),
       editorProvider_(std::move(editorProvider)), docProvider_(std::move(docProvider)),
-      chartProvider_(std::move(chartProvider)), notes_(this), backlinks_(this) {
+      chartProvider_(std::move(chartProvider)), notes_(this), searchResults_(this),
+      backlinks_(this) {
     const QFileDevice::Permissions privateDirectory = QFileDevice::ReadOwner
         | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
     if (planDirectory_.isValid())
@@ -103,6 +115,7 @@ KnowledgeSession::KnowledgeSession(QString knowledgeProvider, QString editorProv
 }
 
 NoteModel *KnowledgeSession::notes() { return &notes_; }
+SearchResultModel *KnowledgeSession::searchResults() { return &searchResults_; }
 BacklinkModel *KnowledgeSession::backlinks() { return &backlinks_; }
 QString KnowledgeSession::vaultPath() const { return vaultPath_; }
 QString KnowledgeSession::currentNoteId() const { return currentNoteId_; }
@@ -123,6 +136,8 @@ bool KnowledgeSession::canOpenGraph() const {
 }
 bool KnowledgeSession::previewAvailable() const { return previewAvailable_; }
 const DocumentPreview &KnowledgeSession::preview() const { return preview_; }
+QString KnowledgeSession::searchQuery() const { return searchQuery_; }
+bool KnowledgeSession::searchActive() const { return !searchQuery_.isEmpty(); }
 
 void KnowledgeSession::runJson(const QString &program, const QStringList &arguments,
                                int outputLimit, int timeoutMs, JsonCallback callback,
@@ -160,6 +175,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
     ++watchRevision_;
     ++graphRevision_;
     ++previewRevision_;
+    clearSearch();
     previewPending_ = false;
     initialAwaitingPreview_ = false;
     previewAvailable_ = false;
@@ -172,6 +188,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
 
 void KnowledgeSession::refreshNotes() {
     if (vaultPath_.isEmpty() || busy_ || dirty_) return;
+    clearSearch();
     loadNotes(currentNoteId_, false);
 }
 
@@ -270,6 +287,195 @@ bool KnowledgeSession::parseNotes(const QJsonObject &object,
     if (observedBytes != sourceBytes || observedInvalid != invalidNotes) return false;
     *records = std::move(parsed);
     *vaultSha256 = sha;
+    return true;
+}
+
+void KnowledgeSession::searchVault(const QString &query) {
+    const QByteArray encoded = query.toUtf8();
+    bool control = false;
+    for (const QChar character : query) {
+        ushort value = character.unicode();
+        if (value < 0x20U || value == 0x7fU) { control = true; break; }
+    }
+    if (query.trimmed().isEmpty()) {
+        clearSearch();
+        return;
+    }
+    if (vaultPath_.isEmpty() || query.contains(QChar::Null)
+        || encoded.size() > kMaximumSearchQueryBytes || control) {
+        searchResults_.clear();
+        searchQuery_ = query.left(kMaximumSearchQueryBytes);
+        ++searchRevision_;
+        searchPending_ = false;
+        setStatus(QStringLiteral("synapse.knowledge.status.search-error"));
+        emit searchResultsChanged();
+        emit searchFinished(false, 0);
+        return;
+    }
+    searchQuery_ = query;
+    ++searchRevision_;
+    if (searchRunning_) {
+        searchPending_ = true;
+        return;
+    }
+    runPendingSearch();
+}
+
+void KnowledgeSession::clearSearch() {
+    ++searchRevision_;
+    searchQuery_.clear();
+    searchPending_ = false;
+    searchResults_.clear();
+    emit searchResultsChanged();
+}
+
+void KnowledgeSession::runPendingSearch() {
+    if (searchQuery_.isEmpty() || searchRunning_) return;
+    const QString expectedQuery = searchQuery_;
+    const quint64 revision = searchRevision_;
+    searchRunning_ = true;
+    searchPending_ = false;
+    setStatus(QStringLiteral("synapse.knowledge.status.searching"));
+    runJson(knowledgeProvider_, {QStringLiteral("search"), vaultPath_, expectedQuery,
+            QStringLiteral("--limit"), QString::number(kMaximumSearchResults),
+            QStringLiteral("--allow-invalid"), QStringLiteral("--format"),
+            QStringLiteral("json")}, kMaximumSearchOutput, 120000,
+            [this, revision, expectedQuery](int exitCode, const QJsonObject &object,
+                                            const QString &reason) {
+        searchRunning_ = false;
+        if (revision != searchRevision_) {
+            if (searchPending_) runPendingSearch();
+            return;
+        }
+        QVector<SearchResultModel::Record> records;
+        int matches = 0;
+        bool valid = reason.isEmpty() && exitCode == 0
+            && parseSearch(object, expectedQuery, kMaximumSearchResults,
+                           &records, &matches);
+        if (!valid) {
+            searchResults_.clear();
+            setStatus(QStringLiteral("synapse.knowledge.status.search-error"));
+            emit searchResultsChanged();
+            emit searchFinished(false, 0);
+        } else {
+            searchResults_.replace(std::move(records));
+            setStatus(QStringLiteral("synapse.knowledge.status.search-results"),
+                      QString::number(matches));
+            emit searchResultsChanged();
+            emit searchFinished(true, matches);
+        }
+        if (searchPending_) runPendingSearch();
+    }, false);
+}
+
+bool KnowledgeSession::parseSearch(
+        const QJsonObject &object, const QString &expectedQuery,
+        int expectedLimit, QVector<SearchResultModel::Record> *records,
+        int *matchesOut) const {
+    if (!records || !matchesOut
+        || !exactKeys(object, {QStringLiteral("schema"),
+                QStringLiteral("vaultSha256"), QStringLiteral("query"),
+                QStringLiteral("summary"), QStringLiteral("results")})) return false;
+    QString schema;
+    QString vaultSha;
+    QString query;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.knowledge.search/v1")
+        || !boundedString(object, QStringLiteral("vaultSha256"), 64, &vaultSha)
+        || !validSha256(vaultSha) || vaultSha != vaultSha256_
+        || !boundedString(object, QStringLiteral("query"),
+                          kMaximumSearchQueryBytes, &query)
+        || query != expectedQuery
+        || !object.value(QStringLiteral("summary")).isObject()
+        || !object.value(QStringLiteral("results")).isArray()) return false;
+    const QJsonObject summary = object.value(QStringLiteral("summary")).toObject();
+    if (!exactKeys(summary, {QStringLiteral("matches"), QStringLiteral("returned"),
+            QStringLiteral("limit"), QStringLiteral("searchableNotes"),
+            QStringLiteral("unsearchableNotes")})) return false;
+    qint64 matches = 0;
+    qint64 returned = 0;
+    qint64 limit = 0;
+    qint64 searchable = 0;
+    qint64 unsearchable = 0;
+    if (!boundedInteger(summary, QStringLiteral("matches"), 0,
+                        kMaximumNotes, &matches)
+        || !boundedInteger(summary, QStringLiteral("returned"), 0,
+                           expectedLimit, &returned)
+        || !boundedInteger(summary, QStringLiteral("limit"), 1,
+                           kMaximumSearchResults, &limit)
+        || limit != expectedLimit
+        || !boundedInteger(summary, QStringLiteral("searchableNotes"), 0,
+                           kMaximumNotes, &searchable)
+        || !boundedInteger(summary, QStringLiteral("unsearchableNotes"), 0,
+                           kMaximumNotes, &unsearchable)
+        || searchable + unsearchable != notes_.rowCount()
+        || matches > searchable || returned > matches) return false;
+    const QJsonArray values = object.value(QStringLiteral("results")).toArray();
+    if (values.size() != returned) return false;
+
+    QVector<SearchResultModel::Record> parsed;
+    parsed.reserve(values.size());
+    QSet<QString> identities;
+    for (int index = 0; index < values.size(); ++index) {
+        if (!values.at(index).isObject()) return false;
+        const QJsonObject item = values.at(index).toObject();
+        if (!exactKeys(item, {QStringLiteral("rank"), QStringLiteral("id"),
+                QStringLiteral("title"), QStringLiteral("sourceSha256"),
+                QStringLiteral("sourceBytes"), QStringLiteral("status"),
+                QStringLiteral("snippet")})
+            || !item.value(QStringLiteral("snippet")).isObject()) return false;
+        SearchResultModel::Record record;
+        if (!boundedString(item, QStringLiteral("id"), kMaximumPathBytes - 1,
+                           &record.id)
+            || !validRelativeId(record.id) || identities.contains(record.id)
+            || !boundedString(item, QStringLiteral("title"), kMaximumTitleBytes,
+                              &record.title)
+            || !boundedString(item, QStringLiteral("sourceSha256"), 64,
+                              &record.sourceSha256)
+            || !validSha256(record.sourceSha256)
+            || !boundedString(item, QStringLiteral("status"), 16, &record.status)
+            || (record.status != QStringLiteral("parsed")
+                && record.status != QStringLiteral("invalid"))
+            || !boundedInteger(item, QStringLiteral("sourceBytes"), 0,
+                               512LL * 1024LL * 1024LL, &record.sourceBytes)
+            || !boundedInteger(item, QStringLiteral("rank"), index + 1,
+                               index + 1, &record.rank)) return false;
+        const int noteRow = notes_.rowForId(record.id);
+        const NoteModel::Record *note = notes_.recordAt(noteRow);
+        if (!note || note->title != record.title || note->status != record.status
+            || note->sourceSha256 != record.sourceSha256
+            || note->sourceBytes != record.sourceBytes) return false;
+
+        const QJsonObject snippet = item.value(QStringLiteral("snippet")).toObject();
+        if (!exactKeys(snippet, {QStringLiteral("startByte"),
+                QStringLiteral("endByte"), QStringLiteral("matchStartByte"),
+                QStringLiteral("matchEndByte"), QStringLiteral("text")})
+            || !boundedString(snippet, QStringLiteral("text"),
+                              kMaximumSearchSnippetBytes, &record.snippet)
+            || !boundedInteger(snippet, QStringLiteral("startByte"), 0,
+                               record.sourceBytes, &record.snippetStartByte)
+            || !boundedInteger(snippet, QStringLiteral("endByte"),
+                               record.snippetStartByte, record.sourceBytes,
+                               &record.snippetEndByte)
+            || !boundedInteger(snippet, QStringLiteral("matchStartByte"),
+                               record.snippetStartByte, record.snippetEndByte,
+                               &record.matchStartByte)
+            || !boundedInteger(snippet, QStringLiteral("matchEndByte"),
+                               record.matchStartByte + 1, record.snippetEndByte,
+                               &record.matchEndByte)) return false;
+        const QByteArray snippetBytes = record.snippet.toUtf8();
+        const qint64 relativeMatchStart = record.matchStartByte
+                                          - record.snippetStartByte;
+        const qint64 relativeMatchEnd = record.matchEndByte
+                                        - record.snippetStartByte;
+        if (snippetBytes.size() != record.snippetEndByte - record.snippetStartByte
+            || !utf8Boundary(snippetBytes, relativeMatchStart)
+            || !utf8Boundary(snippetBytes, relativeMatchEnd)) return false;
+        identities.insert(record.id);
+        parsed.append(std::move(record));
+    }
+    *records = std::move(parsed);
+    *matchesOut = static_cast<int>(matches);
     return true;
 }
 

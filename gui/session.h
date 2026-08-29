@@ -24,6 +24,7 @@ public:
                               QObject *parent = nullptr);
 
     NoteModel *notes();
+    SearchResultModel *searchResults();
     BacklinkModel *backlinks();
     QString vaultPath() const;
     QString currentNoteId() const;
@@ -41,6 +42,8 @@ public:
     bool canOpenGraph() const;
     bool previewAvailable() const;
     const DocumentPreview &preview() const;
+    QString searchQuery() const;
+    bool searchActive() const;
 
     void openVault(const QString &path, const QString &initialNote = QString());
     bool openNote(const QString &id, bool discardChanges = false);
@@ -51,10 +54,13 @@ public:
     void save();
     void reload();
     void refreshNotes();
+    void searchVault(const QString &query);
+    void clearSearch();
     void openGraph();
 
 signals:
     void notesChanged();
+    void searchResultsChanged();
     void documentChanged(const QString &text);
     void stateChanged();
     void statusChanged();
@@ -63,6 +69,7 @@ signals:
     void indexRefreshed(int refreshedNotes, int reusedNotes);
     void previewChanged();
     void graphOpened(bool success);
+    void searchFinished(bool success, int matches);
 
 private:
     enum class PlanAction { Replace, Undo, Redo, Save };
@@ -75,6 +82,10 @@ private:
     void loadNotes(const QString &preferredNote, bool initial);
     bool parseNotes(const QJsonObject &object, QVector<NoteModel::Record> *records,
                     QString *vaultSha256) const;
+    void runPendingSearch();
+    bool parseSearch(const QJsonObject &object, const QString &expectedQuery,
+                     int expectedLimit, QVector<SearchResultModel::Record> *records,
+                     int *matches) const;
     void loadDocument(const QString &id, bool initial = false);
     bool parseDocument(const QJsonObject &object, QByteArray *raw,
                        QString *sha256) const;
@@ -116,6 +127,7 @@ private:
     QString vaultPath_;
     QString vaultSha256_;
     NoteModel notes_;
+    SearchResultModel searchResults_;
     BacklinkModel backlinks_;
     QString currentNoteId_;
     QString currentTitle_;
@@ -145,6 +157,10 @@ private:
     bool derivedDirectorySafe_ = false;
     quint64 previewRevision_ = 0;
     quint64 graphRevision_ = 0;
+    quint64 searchRevision_ = 0;
+    QString searchQuery_;
+    bool searchRunning_ = false;
+    bool searchPending_ = false;
     QTemporaryDir planDirectory_;
     QTemporaryDir derivedDirectory_;
 };

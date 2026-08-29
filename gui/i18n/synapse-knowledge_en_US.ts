@@ -5,7 +5,7 @@
   <name></name>
   <message id="synapse.knowledge.window.title"><source>Synapse Knowledge</source><translation>Synapse Knowledge</translation></message>
   <message id="synapse.knowledge.notes.label"><source>Notes</source><translation>Notes</translation></message>
-  <message id="synapse.knowledge.search.placeholder"><source>Filter notes</source><translation>Filter notes</translation></message>
+  <message id="synapse.knowledge.search.placeholder"><source>Search note contents</source><translation>Search note contents</translation></message>
   <message id="synapse.knowledge.backlinks.label"><source>Backlinks</source><translation>Backlinks</translation></message>
   <message id="synapse.knowledge.source.label"><source>Markdown source</source><translation>Markdown source</translation></message>
   <message id="synapse.knowledge.preview.label"><source>Rendered preview</source><translation>Rendered preview</translation></message>
@@ -41,6 +41,9 @@
   <message id="synapse.knowledge.status.save-failed"><source>The source was not published.</source><translation>The source was not published.</translation></message>
   <message id="synapse.knowledge.status.index-error"><source>The note was saved, but the disposable index could not refresh.</source><translation>The note was saved, but the disposable index could not refresh.</translation></message>
   <message id="synapse.knowledge.status.notes"><source>%1 notes</source><translation>%1 notes</translation></message>
+  <message id="synapse.knowledge.status.searching"><source>Searching the saved vault…</source><translation>Searching the saved vault…</translation></message>
+  <message id="synapse.knowledge.status.search-results"><source>%1 matching notes</source><translation>%1 matching notes</translation></message>
+  <message id="synapse.knowledge.status.search-error"><source>Private full-text search is unavailable.</source><translation>Private full-text search is unavailable.</translation></message>
   <message id="synapse.knowledge.status.index-refreshed"><source>Index refreshed: %1 changed, %2 reused</source><translation>Index refreshed: %1 changed, %2 reused</translation></message>
   <message id="synapse.knowledge.document.untitled"><source>No note selected</source><translation>No note selected</translation></message>
 </context>

@@ -12,7 +12,7 @@
 #include <QTimer>
 
 #ifndef SYNAPSE_KNOWLEDGE_GUI_VERSION
-#define SYNAPSE_KNOWLEDGE_GUI_VERSION "0.1.0-alpha.1"
+#define SYNAPSE_KNOWLEDGE_GUI_VERSION "0.1.0-alpha.2"
 #endif
 
 namespace {
@@ -83,8 +83,12 @@ int main(int argc, char **argv) {
     const QCommandLineOption testScreenshotOption(QStringLiteral("test-screenshot"),
         QStringLiteral("Capture the validated test window before exiting."),
         QStringLiteral("absolute-path"));
+    const QCommandLineOption testSearchOption(QStringLiteral("test-search"),
+        QStringLiteral("Run one bounded saved-vault search before test capture."),
+        QStringLiteral("query"));
     parser.addOptions({vaultOption, noteOption, localeOption, knowledgeOption, editorOption,
-                       docOption, chartOption, testTimeoutOption, testScreenshotOption});
+                       docOption, chartOption, testTimeoutOption, testScreenshotOption,
+                       testSearchOption});
     parser.addPositionalArgument(QStringLiteral("vault"),
                                  QStringLiteral("Markdown vault directory."),
                                  QStringLiteral("[vault]"));
@@ -132,6 +136,16 @@ int main(int argc, char **argv) {
         qCritical("synapse-knowledge-gui: a screenshot requires an absolute path and test timeout");
         return 2;
     }
+    const QString testSearch = parser.value(testSearchOption);
+    bool invalidSearch = testSearch.toUtf8().size() > 256;
+    for (const QChar character : testSearch) {
+        const ushort value = character.unicode();
+        if (value < 0x20U || value == 0x7fU) { invalidSearch = true; break; }
+    }
+    if (!testSearch.isEmpty() && (testTimeout == 0 || invalidSearch)) {
+        qCritical("synapse-knowledge-gui: test search requires a timeout and bounded text");
+        return 2;
+    }
 
     LocalizationManager localization;
     const QString requestedLocale = parser.isSet(localeOption)
@@ -150,8 +164,7 @@ int main(int argc, char **argv) {
         timeout.setSingleShot(true);
         QObject::connect(&timeout, &QTimer::timeout, &application,
                          [&application]() { application.exit(4); });
-        QObject::connect(&session, &KnowledgeSession::initialLoadFinished, &application,
-                         [&application, &timeout, &window, screenshot](bool success) {
+        const auto finishTest = [&application, &timeout, &window, screenshot](bool success) {
             timeout.stop();
             QTimer::singleShot(screenshot.isEmpty() ? 25 : 300, &application,
                                [&application, &window, screenshot, success]() {
@@ -162,6 +175,19 @@ int main(int argc, char **argv) {
                 }
                 application.exit(success ? 0 : 5);
             });
+        };
+        QObject::connect(&session, &KnowledgeSession::initialLoadFinished, &application,
+                         [&application, &session, testSearch, finishTest](bool success) {
+            if (!success || testSearch.isEmpty()) {
+                finishTest(success);
+                return;
+            }
+            QObject::connect(&session, &KnowledgeSession::searchFinished,
+                             &application,
+                             [finishTest](bool searchSuccess, int) {
+                finishTest(searchSuccess);
+            }, Qt::SingleShotConnection);
+            session.searchVault(testSearch);
         });
         timeout.start(testTimeout);
     }

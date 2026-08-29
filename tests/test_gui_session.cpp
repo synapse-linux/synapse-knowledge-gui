@@ -13,6 +13,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
+#include <QListView>
 #include <QPlainTextEdit>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -145,6 +147,148 @@ private slots:
         QCOMPARE(localization.currentLocale(), QStringLiteral("en_US"));
         QCOMPARE(localization.text("synapse.knowledge.window.title"),
                  QStringLiteral("Synapse Knowledge"));
+    }
+
+    void privateFullTextSearchUsesSeparateProviderContract() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QByteArray home("# Home\n\nPrivate needle alpha.\n");
+        const QByteArray other("# Other\n\nPrivate needle beta.\n");
+        QVERIFY(writeFile(vault + QStringLiteral("/Home.md"), home));
+        QVERIFY(writeFile(vault + QStringLiteral("/Other.md"), other));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QCOMPARE(session.notes()->rowCount(), 2);
+
+        QSignalSpy searched(&session, &KnowledgeSession::searchFinished);
+        session.searchVault(QStringLiteral("private need"));
+        QTRY_COMPARE_WITH_TIMEOUT(searched.size(), 1, 10000);
+        QVERIFY(searched.last().at(0).toBool());
+        QCOMPARE(searched.last().at(1).toInt(), 2);
+        QVERIFY(session.searchActive());
+        QCOMPARE(session.searchResults()->rowCount(), 2);
+        QCOMPARE(session.searchResults()->recordAt(0)->id, QStringLiteral("Home.md"));
+        QCOMPARE(session.searchResults()->recordAt(1)->id, QStringLiteral("Other.md"));
+        QVERIFY(session.searchResults()->recordAt(0)->snippet.contains(
+            QStringLiteral("Private needle alpha")));
+        auto *search = window.findChild<QLineEdit *>(QStringLiteral("vaultSearch"));
+        auto *notes = window.findChild<QListView *>(QStringLiteral("noteList"));
+        QVERIFY(search && notes);
+        QCOMPARE(search->text(), QStringLiteral("private need"));
+        QTRY_COMPARE_WITH_TIMEOUT(notes->model(),
+                                  static_cast<QAbstractItemModel *>(
+                                      session.searchResults()), 3000);
+
+        session.clearSearch();
+        QVERIFY(!session.searchActive());
+        QCOMPARE(session.searchResults()->rowCount(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(notes->model() != session.searchResults(), 3000);
+        QCOMPARE(search->text(), QString());
+
+        search->setText(QStringLiteral("needle"));
+        QTRY_COMPARE_WITH_TIMEOUT(searched.size(), 2, 10000);
+        QVERIFY(searched.last().at(0).toBool());
+        QCOMPARE(notes->model(), static_cast<QAbstractItemModel *>(
+            session.searchResults()));
+        QCOMPARE(readFile(vault + QStringLiteral("/Home.md")), home);
+        QCOMPARE(readFile(vault + QStringLiteral("/Other.md")), other);
+    }
+
+    void hostileFullTextSearchContractsFailClosed() {
+        const QString realKnowledge = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(writeFile(vault + QStringLiteral("/Home.md"),
+                          QByteArray("# Home\nneedle one\n")));
+        QVERIFY(writeFile(vault + QStringLiteral("/Other.md"),
+                          QByteArray("# Other\nneedle two\n")));
+        const QString wrapper = temporary.path() + QStringLiteral("/knowledge-wrapper");
+        const QByteArray script = QByteArrayLiteral(
+            "#!/bin/sh\n"
+            "if [ \"${1-}\" != search ]; then exec \"$SK_SEARCH_REAL\" \"$@\"; fi\n"
+            "\"$SK_SEARCH_REAL\" \"$@\" | python3 -c '\n"
+            "import copy,json,os,sys\n"
+            "j=json.load(sys.stdin); mode=os.environ.get(\"SK_SEARCH_MUTATION\",\"\")\n"
+            "if mode==\"schema\": j[\"schema\"]=\"synapse.knowledge.search/v2\"\n"
+            "elif mode==\"extra\": j[\"unexpected\"]=True\n"
+            "elif mode==\"query\": j[\"query\"]=\"different\"\n"
+            "elif mode==\"vault\": j[\"vaultSha256\"]=\"0\"*64\n"
+            "elif mode==\"returned\": j[\"summary\"][\"returned\"]+=1\n"
+            "elif mode==\"hash\" and j[\"results\"]: j[\"results\"][0][\"sourceSha256\"]=\"0\"*64\n"
+            "elif mode==\"snippet\" and j[\"results\"]: j[\"results\"][0][\"snippet\"][\"text\"]+=\"x\"\n"
+            "elif mode==\"range\" and j[\"results\"]: j[\"results\"][0][\"snippet\"][\"matchEndByte\"]+=999\n"
+            "elif mode==\"rank\" and j[\"results\"]: j[\"results\"][0][\"rank\"]=2\n"
+            "elif mode==\"duplicate\" and len(j[\"results\"])>1:\n"
+            " j[\"results\"][1]=copy.deepcopy(j[\"results\"][0]); j[\"results\"][1][\"rank\"]=2\n"
+            "json.dump(j,sys.stdout,separators=(\",\",\":\"))\n"
+            "'\n");
+        QVERIFY(writeFile(wrapper, script));
+        QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+        ScopedEnvironment realEnvironment("SK_SEARCH_REAL", realKnowledge.toUtf8());
+        ScopedEnvironment mutationEnvironment("SK_SEARCH_MUTATION", QByteArray());
+
+        KnowledgeSession session(wrapper, editor, doc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QSignalSpy searched(&session, &KnowledgeSession::searchFinished);
+        const QList<QByteArray> mutations = {"schema", "extra", "query", "vault",
+            "returned", "hash", "snippet", "range", "rank", "duplicate"};
+        for (const QByteArray &mutation : mutations) {
+            qputenv("SK_SEARCH_MUTATION", mutation);
+            const int before = searched.size();
+            session.searchVault(QStringLiteral("needle"));
+            QTRY_COMPARE_WITH_TIMEOUT(searched.size(), before + 1, 10000);
+            QVERIFY(!searched.last().at(0).toBool());
+            QCOMPARE(session.searchResults()->rowCount(), 0);
+        }
+        qputenv("SK_SEARCH_MUTATION", QByteArray());
+        const int before = searched.size();
+        session.searchVault(QStringLiteral("needle"));
+        QTRY_COMPARE_WITH_TIMEOUT(searched.size(), before + 1, 10000);
+        QVERIFY(searched.last().at(0).toBool());
+        QCOMPARE(session.searchResults()->rowCount(), 2);
+        QCOMPARE(readFile(vault + QStringLiteral("/Home.md")),
+                 QByteArray("# Home\nneedle one\n"));
     }
 
     void docPreviewRendersEditorApprovedUnsavedSource() {

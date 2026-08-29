@@ -7,12 +7,19 @@ packets are rejected.
 
 - `synapse.knowledge.notes/v1` supplies the bounded note inventory and source
   identities.
+- `synapse.knowledge.search/v1` supplies ranked saved-vault results with
+  authoritative source-ranged snippets.
 - `synapse.knowledge.backlinks/v1` supplies source-ranged backlink occurrences.
 - `synapse.knowledge.graph/v1` supplies a saved-source, depth-bounded local graph
   for delegation to Synapse Chart.
 
 The client validates vault identity, relative note IDs, source hashes and sizes,
 status values, aggregate counts and all nested values before updating a model.
+For search it additionally requires the exact echoed query and requested limit,
+sequential unique ranks, identities already present in `notes/v1`, snippets of at
+most 320 UTF-8 bytes, exact snippet byte length and nested non-empty match ranges.
+Search text is projected as plain Qt model data and never becomes rich text,
+tooltip content or executable input.
 
 ## Synapse Doc
 
