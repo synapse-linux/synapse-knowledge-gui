@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.1.0-alpha.3 - Unreleased
+## 0.1.0-alpha.4 - Unreleased
+
+- Add an explicit F2 Rename Note action backed only by
+  `synapse.editor.rename/v1` and the clean current source hash.
+- Validate both relative IDs, exact source hash/size and `renamed=true` before
+  refreshing Knowledge and navigating to the destination.
+- Preserve the source session on typed conflicts; never retry ambiguous writes
+  and reconcile destination/source inventory while editing remains blocked.
+- Keep backlink rewriting explicitly outside this atomic namespace-only gate.
+
+## 0.1.0-alpha.3
 
 - Add an explicit New Note action backed only by
   `synapse.editor.create/v1` and private initial-content temporaries.

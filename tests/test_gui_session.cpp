@@ -27,6 +27,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <sys/stat.h>
 
 namespace {
 
@@ -411,6 +412,232 @@ private slots:
                  QStringLiteral("folder/Nested.md"));
         QCOMPARE(readFile(actionPath), QByteArray("# Action note\n\n"));
         QCOMPARE(readFile(vault + QStringLiteral("/folder/Nested.md")), nested);
+    }
+
+    void renameNoteUsesEditorAuthorityWithoutRewritingBacklinks() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/folder")));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(vault + QStringLiteral("/folder"),
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        const QByteArray home("# Home\n\nPrivate rename needle.\n");
+        const QByteArray reference("# Reference\n\nThe unchanged link is [[Home]].\n");
+        const QString sourcePath = vault + QStringLiteral("/Home.md");
+        const QString referencePath = vault + QStringLiteral("/Reference.md");
+        const QString destinationId = QStringLiteral("folder/Renamed home.md");
+        const QString destinationPath = vault + QLatin1Char('/') + destinationId;
+        QVERIFY(writeFile(sourcePath, home));
+        QVERIFY(writeFile(referencePath, reference));
+        struct stat before;
+        QVERIFY(::stat(sourcePath.toUtf8().constData(), &before) == 0);
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy renamed(&session, &KnowledgeSession::noteRenamed);
+        QSignalSpy refreshed(&session, &KnowledgeSession::indexRefreshed);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QVERIFY(session.canRename());
+        auto *renameAction = window.findChild<QAction *>(
+            QStringLiteral("renameNoteAction"));
+        QVERIFY(renameAction && renameAction->isEnabled());
+        QCOMPARE(renameAction->shortcut(), QKeySequence(Qt::Key_F2));
+
+        QTimer::singleShot(0, [destinationId]() {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *dialog = qobject_cast<QInputDialog *>(widget);
+                if (dialog) {
+                    dialog->setTextValue(destinationId);
+                    dialog->accept();
+                    return;
+                }
+            }
+        });
+        renameAction->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), 1, 10000);
+        QVERIFY(renamed.last().at(0).toBool());
+        QCOMPARE(renamed.last().at(1).toString(), QStringLiteral("Home.md"));
+        QCOMPARE(renamed.last().at(2).toString(), destinationId);
+        QVERIFY(!QFileInfo::exists(sourcePath));
+        QCOMPARE(readFile(destinationPath), home);
+        QCOMPARE(readFile(referencePath), reference);
+        struct stat after;
+        QVERIFY(::stat(destinationPath.toUtf8().constData(), &after) == 0);
+        QCOMPARE(after.st_dev, before.st_dev);
+        QCOMPARE(after.st_ino, before.st_ino);
+        QCOMPARE(after.st_mode & 07777, before.st_mode & 07777);
+        QTRY_VERIFY_WITH_TIMEOUT(!refreshed.isEmpty(), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(), destinationId, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.notes()->rowCount(), 2, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(session.previewAvailable(), 10000);
+        QVERIFY(!session.dirty());
+        QVERIFY(!session.conflicted());
+        QVERIFY(session.canRename());
+
+        const int beforeConflict = renamed.size();
+        session.renameNote(QStringLiteral("Reference.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), beforeConflict + 1, 10000);
+        QVERIFY(!renamed.last().at(0).toBool());
+        QCOMPARE(session.statusMessageId(),
+                 QStringLiteral("synapse.knowledge.status.rename-conflict"));
+        QCOMPARE(readFile(destinationPath), home);
+        QCOMPARE(readFile(referencePath), reference);
+        QVERIFY(!QFileInfo::exists(sourcePath));
+
+        const int beforeInvalid = renamed.size();
+        session.renameNote(QStringLiteral(".obsidian/Hidden.md"));
+        QCOMPARE(renamed.size(), beforeInvalid + 1);
+        QVERIFY(!renamed.last().at(0).toBool());
+        QCOMPARE(session.statusMessageId(),
+                 QStringLiteral("synapse.knowledge.status.rename-invalid"));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/.obsidian/Hidden.md")));
+
+        QSignalSpy searched(&session, &KnowledgeSession::searchFinished);
+        session.searchVault(QStringLiteral("private rename"));
+        QTRY_COMPARE_WITH_TIMEOUT(searched.size(), 1, 10000);
+        QVERIFY(searched.last().at(0).toBool());
+        QCOMPARE(searched.last().at(1).toInt(), 1);
+        QCOMPARE(session.searchResults()->rowCount(), 1);
+        QCOMPARE(session.searchResults()->recordAt(0)->id, destinationId);
+        QCOMPARE(readFile(referencePath), reference);
+    }
+
+    void hostileRenameReceiptsFailClosedWithoutRetry() {
+        const QString knowledge = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString realEditor = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault));
+        QVERIFY(QDir().mkpath(cache));
+        QVERIFY(QFile::setPermissions(vault, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(QFile::setPermissions(cache, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(writeFile(vault + QStringLiteral("/Home.md"), QByteArray("# Home\n")));
+        QVERIFY(writeFile(vault + QStringLiteral("/Existing.md"),
+                          QByteArray("# Existing\n")));
+        const QList<QByteArray> mutations = {"schema", "extra", "source",
+            "destination", "hash", "bytes", "renamed", "exit1"};
+        for (int index = 0; index < mutations.size(); ++index)
+            QVERIFY(writeFile(vault + QStringLiteral("/Source-%1.md").arg(index),
+                              QStringLiteral("# Source %1\n").arg(index).toUtf8()));
+        QVERIFY(writeFile(vault + QStringLiteral("/No write.md"),
+                          QByteArray("# No write\n")));
+
+        const QString countPath = temporary.path() + QStringLiteral("/rename-count");
+        const QString wrapper = temporary.path() + QStringLiteral("/editor-wrapper");
+        const QByteArray script = QByteArrayLiteral(
+            "#!/bin/sh\n"
+            "if [ \"${1-}\" != rename ]; then exec \"$SK_RENAME_REAL\" \"$@\"; fi\n"
+            "printf '%s\\n' rename >>\"$SK_RENAME_COUNT\"\n"
+            "if [ \"${SK_RENAME_MUTATION-}\" = nowrite ]; then\n"
+            " printf '%s\\n' '{\"schema\":\"synapse.editor.rename/v2\"}'; exit 0\n"
+            "fi\n"
+            "packet=$(mktemp); \"$SK_RENAME_REAL\" \"$@\" >\"$packet\"\n"
+            "command_status=$?\n"
+            "if [ \"$command_status\" -ne 0 ]; then rm -f \"$packet\"; exit \"$command_status\"; fi\n"
+            "if [ \"${SK_RENAME_MUTATION-}\" = exit1 ]; then rm -f \"$packet\"; exit 1; fi\n"
+            "python3 - \"$packet\" <<'PY'\n"
+            "import json,os,sys\n"
+            "j=json.load(open(sys.argv[1])); mode=os.environ.get('SK_RENAME_MUTATION','')\n"
+            "if mode=='schema': j['schema']='synapse.editor.rename/v2'\n"
+            "elif mode=='extra': j['extra']=True\n"
+            "elif mode=='source': j['sourceNoteId']='Other.md'\n"
+            "elif mode=='destination': j['destinationNoteId']='Other.md'\n"
+            "elif mode=='hash': j['sourceSha256']='0'*64\n"
+            "elif mode=='bytes': j['sourceBytes']+=1\n"
+            "elif mode=='renamed': j['renamed']=False\n"
+            "json.dump(j,sys.stdout,separators=(',',':'))\n"
+            "PY\n"
+            "status=$?; rm -f \"$packet\"; exit $status\n");
+        QVERIFY(writeFile(wrapper, script));
+        QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner
+            | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+        ScopedEnvironment realEnvironment("SK_RENAME_REAL", realEditor.toUtf8());
+        ScopedEnvironment countEnvironment("SK_RENAME_COUNT", countPath.toUtf8());
+        ScopedEnvironment mutationEnvironment("SK_RENAME_MUTATION", QByteArray());
+
+        KnowledgeSession session(knowledge, wrapper, doc, chart);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy renamed(&session, &KnowledgeSession::noteRenamed);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+
+        for (int index = 0; index < mutations.size(); ++index) {
+            const QString sourceId = QStringLiteral("Source-%1.md").arg(index);
+            const QString destinationId = QStringLiteral("Renamed-%1.md").arg(index);
+            QVERIFY(session.openNote(sourceId));
+            QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(), sourceId, 10000);
+            const QByteArray expected = readFile(vault + QLatin1Char('/') + sourceId);
+            qputenv("SK_RENAME_MUTATION", mutations.at(index));
+            const int before = renamed.size();
+            session.renameNote(destinationId);
+            QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), before + 1, 10000);
+            QVERIFY(!renamed.last().at(0).toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(
+                QFileInfo::exists(vault + QLatin1Char('/') + destinationId), 10000);
+            QVERIFY(!QFileInfo::exists(vault + QLatin1Char('/') + sourceId));
+            QCOMPARE(readFile(vault + QLatin1Char('/') + destinationId), expected);
+            QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(), destinationId, 15000);
+            QTRY_VERIFY_WITH_TIMEOUT(session.canRename(), 15000);
+            QCOMPARE(readFile(countPath).count('\n'), index + 1);
+        }
+
+        qputenv("SK_RENAME_MUTATION", QByteArray("nowrite"));
+        QVERIFY(session.openNote(QStringLiteral("No write.md")));
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(),
+                                  QStringLiteral("No write.md"), 10000);
+        const int beforeNoWrite = renamed.size();
+        session.renameNote(QStringLiteral("Not moved.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), beforeNoWrite + 1, 10000);
+        QVERIFY(!renamed.last().at(0).toBool());
+        QVERIFY(QFileInfo::exists(vault + QStringLiteral("/No write.md")));
+        QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/Not moved.md")));
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(),
+                                  QStringLiteral("No write.md"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(session.canRename(), 15000);
+        QCOMPARE(readFile(countPath).count('\n'), mutations.size() + 1);
+
+        qputenv("SK_RENAME_MUTATION", QByteArray());
+        QVERIFY(session.openNote(QStringLiteral("Home.md")));
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(),
+                                  QStringLiteral("Home.md"), 10000);
+        const int beforeConflict = renamed.size();
+        session.renameNote(QStringLiteral("Existing.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), beforeConflict + 1, 10000);
+        QVERIFY(!renamed.last().at(0).toBool());
+        QCOMPARE(session.statusMessageId(),
+                 QStringLiteral("synapse.knowledge.status.rename-conflict"));
+        QVERIFY(QFileInfo::exists(vault + QStringLiteral("/Home.md")));
+        QCOMPARE(readFile(vault + QStringLiteral("/Existing.md")),
+                 QByteArray("# Existing\n"));
+        QCOMPARE(readFile(countPath).count('\n'), mutations.size() + 2);
     }
 
     void hostileCreateReceiptsFailClosedWithoutRetry() {

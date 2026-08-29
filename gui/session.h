@@ -40,6 +40,7 @@ public:
     bool canRedo() const;
     bool canSave() const;
     bool canCreate() const;
+    bool canRename() const;
     bool canOpenGraph() const;
     bool previewAvailable() const;
     const DocumentPreview &preview() const;
@@ -54,6 +55,7 @@ public:
     void redo();
     void save();
     void createNote(const QString &id, const QString &initialText);
+    void renameNote(const QString &destinationId);
     void reload();
     void refreshNotes();
     void searchVault(const QString &query);
@@ -73,6 +75,8 @@ signals:
     void graphOpened(bool success);
     void searchFinished(bool success, int matches);
     void noteCreated(bool success, const QString &id);
+    void noteRenamed(bool success, const QString &sourceId,
+                     const QString &destinationId);
 
 private:
     enum class PlanAction { Replace, Undo, Redo, Save };
@@ -82,7 +86,8 @@ private:
     void runJson(const QString &program, const QStringList &arguments,
                  int outputLimit, int timeoutMs, JsonCallback callback,
                  bool affectsBusy = true);
-    void loadNotes(const QString &preferredNote, bool initial);
+    void loadNotes(const QString &preferredNote, bool initial,
+                   const QString &fallbackNote = QString());
     bool parseNotes(const QJsonObject &object, QVector<NoteModel::Record> *records,
                     QString *vaultSha256) const;
     void runPendingSearch();
@@ -115,7 +120,10 @@ private:
     bool writeCreateContent(const QByteArray &content, QString *pathOut);
     bool parseCreate(const QJsonObject &object, const QString &expectedId,
                      const QByteArray &expectedContent) const;
-    void refreshIndexAfterMutation(const QString &retainedNote);
+    bool parseRename(const QJsonObject &object, const QString &sourceId,
+                     const QString &destinationId) const;
+    void refreshIndexAfterMutation(const QString &retainedNote,
+                                   const QString &fallbackNote = QString());
     void startWatcher();
     bool parseWatch(const QJsonObject &object, bool *changed) const;
     void setConflict();
@@ -166,6 +174,7 @@ private:
     quint64 graphRevision_ = 0;
     quint64 searchRevision_ = 0;
     quint64 createRevision_ = 0;
+    quint64 renameRevision_ = 0;
     QString searchQuery_;
     bool searchRunning_ = false;
     bool searchPending_ = false;

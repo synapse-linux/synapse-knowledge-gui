@@ -32,6 +32,7 @@ private:
     bool confirmDiscard();
     bool hasPendingEdit() const;
     void promptCreateNote();
+    void promptRenameNote();
     void bindNoteSelection();
     QString selectedNoteId(const QModelIndex &index) const;
     void showSearchResults();
@@ -58,6 +59,7 @@ private:
     QTabWidget *documentTabs_ = nullptr;
     QComboBox *localeBox_ = nullptr;
     QAction *newAction_ = nullptr;
+    QAction *renameAction_ = nullptr;
     QAction *saveAction_ = nullptr;
     QAction *undoAction_ = nullptr;
     QAction *redoAction_ = nullptr;

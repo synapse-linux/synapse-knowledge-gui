@@ -66,6 +66,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     toolbar->setMovable(false);
     newAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileIcon),
                                     QString());
+    renameAction_ = toolbar->addAction(
+        style()->standardIcon(QStyle::SP_FileDialogContentsView), QString());
     saveAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),
                                      QString());
     undoAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_ArrowBack), QString());
@@ -74,12 +76,14 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     graphAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),
                                       QString());
     newAction_->setObjectName(QStringLiteral("newNoteAction"));
+    renameAction_->setObjectName(QStringLiteral("renameNoteAction"));
     saveAction_->setObjectName(QStringLiteral("saveAction"));
     undoAction_->setObjectName(QStringLiteral("undoAction"));
     redoAction_->setObjectName(QStringLiteral("redoAction"));
     reloadAction_->setObjectName(QStringLiteral("reloadAction"));
     graphAction_->setObjectName(QStringLiteral("graphAction"));
     newAction_->setShortcut(QKeySequence::New);
+    renameAction_->setShortcut(QKeySequence(Qt::Key_F2));
     saveAction_->setShortcut(QKeySequence::Save);
     undoAction_->setShortcut(QKeySequence::Undo);
     redoAction_->setShortcut(QKeySequence::Redo);
@@ -202,6 +206,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     });
     connect(newAction_, &QAction::triggered,
             this, &KnowledgeWindow::promptCreateNote);
+    connect(renameAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptRenameNote);
     connect(saveAction_, &QAction::triggered, this, [this]() {
         if (hasPendingEdit()) {
             editTimer_->stop();
@@ -288,6 +294,19 @@ void KnowledgeWindow::promptCreateNote() {
     title.chop(3);
     const QString initial = QStringLiteral("# ") + title + QStringLiteral("\n\n");
     session_->createNote(id, initial);
+}
+
+void KnowledgeWindow::promptRenameNote() {
+    if (!session_->canRename() || hasPendingEdit()) return;
+    bool accepted = false;
+    QString id = QInputDialog::getText(
+        this, localization_->text("synapse.knowledge.prompt.rename.title"),
+        localization_->text("synapse.knowledge.prompt.rename.label"),
+        QLineEdit::Normal, session_->currentNoteId(), &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        id += QStringLiteral(".md");
+    session_->renameNote(id);
 }
 
 bool KnowledgeWindow::confirmDiscard() {
@@ -412,6 +431,7 @@ void KnowledgeWindow::updateState() {
                          || session_->currentNoteId().isEmpty());
     const bool pending = hasPendingEdit();
     newAction_->setEnabled(session_->canCreate() && !pending);
+    renameAction_->setEnabled(session_->canRename() && !pending);
     saveAction_->setEnabled(session_->canSave()
         || (!session_->busy() && !session_->conflicted() && pending));
     undoAction_->setEnabled(!pending && session_->canUndo());
@@ -448,6 +468,7 @@ void KnowledgeWindow::retranslate() {
     search_->setPlaceholderText(localization_->text("synapse.knowledge.search.placeholder"));
     backlinksLabel_->setText(localization_->text("synapse.knowledge.backlinks.label"));
     newAction_->setText(localization_->text("synapse.knowledge.action.new"));
+    renameAction_->setText(localization_->text("synapse.knowledge.action.rename"));
     saveAction_->setText(localization_->text("synapse.knowledge.action.save"));
     undoAction_->setText(localization_->text("synapse.knowledge.action.undo"));
     redoAction_->setText(localization_->text("synapse.knowledge.action.redo"));
@@ -463,6 +484,7 @@ void KnowledgeWindow::retranslate() {
     editor_->setAccessibleName(localization_->text("synapse.knowledge.source.label"));
     preview_->setAccessibleName(localization_->text("synapse.knowledge.preview.label"));
     newAction_->setToolTip(localization_->text("synapse.knowledge.action.new"));
+    renameAction_->setToolTip(localization_->text("synapse.knowledge.action.rename"));
     graphAction_->setToolTip(localization_->text("synapse.knowledge.action.graph"));
     backlinks_->setAccessibleName(localization_->text("synapse.knowledge.backlinks.label"));
     localeBox_->setAccessibleName(localization_->text("synapse.knowledge.locale.label"));

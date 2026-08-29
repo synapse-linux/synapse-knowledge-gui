@@ -9,7 +9,7 @@ The authoritative providers remain separate executables:
 - `synapse-knowledge`: C17 vault inventory, private contentless full-text search,
   note metadata, backlinks and graph projection;
 - `synapse-doc`: Markdown presentation contracts;
-- `synapse-editor`: lossless preview, history, exclusive create, watch and explicit atomic writes;
+- `synapse-editor`: lossless preview, history, exclusive create/rename, watch and explicit atomic writes;
 - `synapse-chart`: validated graph layout and interactive rendering.
 
 The GUI invokes those providers with bounded direct argument arrays and accepts
@@ -47,6 +47,10 @@ Production discovery uses the installed sibling executable or `/usr/bin`.
 - The client never parses Markdown or writes a note directly.
 - New-note bytes are staged only in a private temporary and published exclusively
   by `synapse.editor.create/v1`; existing paths are never replaced.
+- Rename delegates a clean current note to `synapse.editor.rename/v1` with its
+  exact base hash. It never replaces a destination or rewrites backlinks.
+- Ambiguous rename results are never retried; the derived inventory is refreshed
+  and editing remains blocked until authoritative state is reloaded.
 - All provider processes have bounded output, timeouts and whole-group teardown.
 - Full-text results are exact-major packets with source-hash-bound snippet ranges;
   the GUI neither opens SQLite nor implements a second search engine.

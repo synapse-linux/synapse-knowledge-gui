@@ -136,6 +136,12 @@ bool KnowledgeSession::canCreate() const {
         && !vaultPath_.isEmpty() && validSha256(vaultSha256_)
         && planDirectorySafe_;
 }
+bool KnowledgeSession::canRename() const {
+    return !busy_ && !dirty_ && !conflicted_ && !searchRunning_
+        && !vaultPath_.isEmpty() && !currentNoteId_.isEmpty()
+        && validSha256(vaultSha256_) && validSha256(baseSha256_)
+        && baseRaw_.size() <= kMaximumSourceBytes;
+}
 bool KnowledgeSession::canOpenGraph() const {
     return !busy_ && !dirty_ && !conflicted_ && !currentNoteId_.isEmpty()
         && derivedDirectorySafe_;
@@ -183,6 +189,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
     ++graphRevision_;
     ++previewRevision_;
     ++createRevision_;
+    ++renameRevision_;
     clearSearch();
     previewPending_ = false;
     initialAwaitingPreview_ = false;
@@ -200,14 +207,15 @@ void KnowledgeSession::refreshNotes() {
     loadNotes(currentNoteId_, false);
 }
 
-void KnowledgeSession::loadNotes(const QString &preferredNote, bool initial) {
+void KnowledgeSession::loadNotes(const QString &preferredNote, bool initial,
+                                 const QString &fallbackNote) {
     const quint64 revision = ++loadRevision_;
     runJson(knowledgeProvider_, {QStringLiteral("notes"), vaultPath_,
             QStringLiteral("--allow-invalid"), QStringLiteral("--format"),
             QStringLiteral("json")}, kMaximumJsonOutput, 120000,
-            [this, revision, preferredNote, initial](int exitCode,
-                                                     const QJsonObject &object,
-                                                     const QString &reason) {
+            [this, revision, preferredNote, fallbackNote, initial](
+                    int exitCode, const QJsonObject &object,
+                    const QString &reason) {
         if (revision != loadRevision_) return;
         QVector<NoteModel::Record> records;
         QString vaultSha;
@@ -258,6 +266,7 @@ void KnowledgeSession::loadNotes(const QString &preferredNote, bool initial) {
             return;
         }
         QString selected = preferredNote;
+        if (notes_.rowForId(selected) < 0) selected = fallbackNote;
         if (notes_.rowForId(selected) < 0) selected = notes_.recordAt(0)->id;
         loadDocument(selected, initial);
     });
@@ -1345,6 +1354,90 @@ void KnowledgeSession::createNote(const QString &id,
     });
 }
 
+bool KnowledgeSession::parseRename(const QJsonObject &object,
+                                   const QString &sourceId,
+                                   const QString &destinationId) const {
+    if (!exactKeys(object, {QStringLiteral("schema"),
+            QStringLiteral("sourceNoteId"),
+            QStringLiteral("destinationNoteId"),
+            QStringLiteral("sourceSha256"),
+            QStringLiteral("sourceBytes"), QStringLiteral("renamed")}))
+        return false;
+    QString schema;
+    QString returnedSource;
+    QString returnedDestination;
+    QString sourceSha;
+    qint64 sourceBytes = 0;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.editor.rename/v1")
+        || !boundedString(object, QStringLiteral("sourceNoteId"),
+                          kMaximumPathBytes - 1, &returnedSource)
+        || returnedSource != sourceId || !validRelativeId(returnedSource)
+        || !boundedString(object, QStringLiteral("destinationNoteId"),
+                          kMaximumPathBytes - 1, &returnedDestination)
+        || returnedDestination != destinationId
+        || returnedDestination == returnedSource
+        || !validRelativeId(returnedDestination)
+        || !boundedString(object, QStringLiteral("sourceSha256"), 64,
+                          &sourceSha)
+        || !validSha256(sourceSha) || sourceSha != baseSha256_
+        || !boundedInteger(object, QStringLiteral("sourceBytes"), 0,
+                           kMaximumSourceBytes, &sourceBytes)
+        || sourceBytes != baseRaw_.size()
+        || !object.value(QStringLiteral("renamed")).isBool()
+        || !object.value(QStringLiteral("renamed")).toBool()) return false;
+    return QString::fromLatin1(QCryptographicHash::hash(
+        baseRaw_, QCryptographicHash::Sha256).toHex()) == sourceSha;
+}
+
+void KnowledgeSession::renameNote(const QString &destinationId) {
+    const QString sourceId = currentNoteId_;
+    if (!canRename() || !validRelativeId(destinationId)
+        || destinationId == sourceId) {
+        setStatus(QStringLiteral("synapse.knowledge.status.rename-invalid"));
+        emit noteRenamed(false, sourceId, destinationId);
+        return;
+    }
+    clearSearch();
+    const quint64 revision = ++renameRevision_;
+    ++watchRevision_;
+    setStatus(QStringLiteral("synapse.knowledge.status.renaming"));
+    runJson(editorProvider_, {QStringLiteral("rename"), vaultPath_, sourceId,
+            destinationId, QStringLiteral("--base-sha256"), baseSha256_,
+            QStringLiteral("--write"), QStringLiteral("--format"),
+            QStringLiteral("json")}, 64 * 1024, 30000,
+            [this, revision, sourceId, destinationId](
+                    int exitCode, const QJsonObject &object,
+                    const QString &reason) {
+        if (revision != renameRevision_) return;
+        if (exitCode == 3) {
+            setStatus(QStringLiteral("synapse.knowledge.status.rename-conflict"));
+            emit noteRenamed(false, sourceId, destinationId);
+            startWatcher();
+            return;
+        }
+        const bool valid = reason.isEmpty() && exitCode == 0
+            && parseRename(object, sourceId, destinationId);
+        if (!valid) {
+            const bool definitelyNotStarted = reason
+                == QStringLiteral("start-failed");
+            if (!definitelyNotStarted) setConflict();
+            setStatus(definitelyNotStarted
+                ? QStringLiteral("synapse.knowledge.status.rename-error")
+                : QStringLiteral("synapse.knowledge.status.rename-uncertain"));
+            emit noteRenamed(false, sourceId, destinationId);
+            if (definitelyNotStarted) startWatcher();
+            else refreshIndexAfterMutation(destinationId, sourceId);
+            return;
+        }
+        setConflict();
+        setStatus(QStringLiteral("synapse.knowledge.status.renamed"),
+                  destinationId);
+        emit noteRenamed(true, sourceId, destinationId);
+        refreshIndexAfterMutation(destinationId, sourceId);
+    });
+}
+
 void KnowledgeSession::reload() {
     if (currentNoteId_.isEmpty() || busy_) return;
     loadNotes(currentNoteId_, false);
@@ -1547,12 +1640,14 @@ bool KnowledgeSession::parseResult(const QJsonObject &object, bool expectWrite,
     return true;
 }
 
-void KnowledgeSession::refreshIndexAfterMutation(const QString &retainedNote) {
+void KnowledgeSession::refreshIndexAfterMutation(const QString &retainedNote,
+                                                 const QString &fallbackNote) {
     runJson(knowledgeProvider_, {QStringLiteral("index"), vaultPath_,
             QStringLiteral("--allow-invalid"), QStringLiteral("--format"),
             QStringLiteral("json")}, 1024 * 1024, 120000,
-            [this, retainedNote](int exitCode, const QJsonObject &object,
-                                 const QString &reason) {
+            [this, retainedNote, fallbackNote](
+                    int exitCode, const QJsonObject &object,
+                    const QString &reason) {
         QString schema;
         QString sha;
         if (!reason.isEmpty() || exitCode != 0
@@ -1595,7 +1690,7 @@ void KnowledgeSession::refreshIndexAfterMutation(const QString &retainedNote) {
             return;
         }
         emit indexRefreshed(static_cast<int>(refreshed), static_cast<int>(reused));
-        loadNotes(retainedNote, false);
+        loadNotes(retainedNote, false, fallbackNote);
     });
 }
 

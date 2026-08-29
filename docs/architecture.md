@@ -3,7 +3,7 @@
 ```text
 synapse-knowledge ── notes / search / backlinks / graph ─┐
 synapse-doc ─────── source-ranged presentation ├─► Synapse Knowledge GUI
-synapse-editor ─ document / plan / create / watch ┤          │
+synapse-editor ─ document / plan / create / rename / watch ┤  │
 synapse-chart ────── validated view receipt ────┘          ▼
                                                    native Qt 6 widgets
 ```
@@ -36,6 +36,15 @@ passes that path to Synapse Editor with explicit `--write`. Only an exact
 mode and `created=true` can trigger index refresh and navigation. A malformed or
 ambiguous post-write response is never retried; the disposable inventory is
 reconciled while the result remains failed.
+
+Rename is available only for a clean, non-conflicted current note. The client
+passes source ID, distinct non-hidden destination ID and the exact loaded base
+SHA-256 directly to Synapse Editor. Only a `rename/v1` receipt bound to both IDs,
+the current bytes and `renamed=true` is accepted. Success refreshes Knowledge and
+opens the destination. Typed conflicts keep the source session; every ambiguous
+post-write result blocks editing and reconciles destination first, then source,
+without retrying. No backlink note is submitted to Editor, so this gate cannot
+rewrite incoming links.
 
 Machine contracts use relative note IDs and never disclose the vault root.
 Unknown schema majors, fields, enums, ranges, hashes or aggregate counts fail
