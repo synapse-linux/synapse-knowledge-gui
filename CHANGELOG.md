@@ -2,6 +2,7 @@
 
 ## 0.1.0-alpha.5 - Unreleased
 
+- Re-license the first-party Qt client and localization tooling under the MIT License.
 - Add explicit local attachment import backed only by
   `synapse.editor.attachment-import/v1`.
 - Stage the selected binary source in a private bounded snapshot, bind preview

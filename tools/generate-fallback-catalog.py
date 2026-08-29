@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 """Generate a deterministic unfinished Qt TS catalog for en_US fallback."""
 
 import argparse
