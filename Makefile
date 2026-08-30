@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 CXX ?= c++
 PKG_CONFIG ?= pkg-config
 PYTHON ?= python3
@@ -7,7 +7,7 @@ PREFIX ?= /usr
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
 BUILD_DIR ?= build
-VERSION := 0.1.0-alpha.1
+VERSION := 0.1.0-alpha.6
 SOURCE_DATE_EPOCH ?= 1
 KNOWLEDGE_BINARY ?= synapse-knowledge
 EDITOR_BINARY ?= synapse-editor

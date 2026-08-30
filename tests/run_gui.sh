@@ -23,7 +23,7 @@ LC_ALL=it_IT.UTF-8 "$gui" --help >"$root/help-it"
 LC_ALL=ar_EG.UTF-8 "$gui" --help >"$root/help-ar"
 cmp "$root/help-c" "$root/help-it"
 cmp "$root/help-c" "$root/help-ar"
-[[ $(LC_ALL=ar_EG.UTF-8 "$gui" --version) == 'synapse-knowledge-gui 0.1.0-alpha.1' ]]
+[[ $(LC_ALL=ar_EG.UTF-8 "$gui" --version) == 'synapse-knowledge-gui 0.1.0-alpha.6' ]]
 
 before=$(find "$root/vault" -type f -name '*.md' -print0 | sort -z \
   | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
@@ -43,6 +43,21 @@ LC_ALL=it_IT.UTF-8 "$gui" --vault "$root/vault" --note Home.md \
   --knowledge-provider "$knowledge" --editor-provider "$editor" \
   --doc-provider "$doc" --chart-provider "$chart" \
   --test-ready-timeout 15000 >/dev/null
+"$gui" --vault "$root/vault" --note Home.md \
+  --knowledge-provider "$knowledge" --editor-provider "$editor" \
+  --doc-provider "$doc" --chart-provider "$chart" --locale en_US \
+  --test-search Architecture --test-ready-timeout 15000 \
+  --test-screenshot "$root/search.png"
+python - "$root/search.png" <<'PY'
+import pathlib,sys
+payload=pathlib.Path(sys.argv[1]).read_bytes()
+assert payload.startswith(b'\x89PNG\r\n\x1a\n') and len(payload)>1024
+PY
+if "$gui" --vault "$root/vault" --knowledge-provider "$knowledge" \
+     --editor-provider "$editor" --doc-provider "$doc" --chart-provider "$chart" \
+     --test-search Architecture >/dev/null 2>&1; then
+  echo 'accepted test search without bounded test lifecycle' >&2; exit 1
+fi
 
 after=$(find "$root/vault" -type f -name '*.md' -print0 | sort -z \
   | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)

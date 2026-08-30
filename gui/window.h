@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #ifndef SYNAPSE_KNOWLEDGE_GUI_WINDOW_H
 #define SYNAPSE_KNOWLEDGE_GUI_WINDOW_H
 
 #include <QMainWindow>
+#include <QMetaObject>
 
 class QAction;
 class QCloseEvent;
@@ -10,6 +11,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListView;
+class QModelIndex;
 class QPlainTextEdit;
 class QSortFilterProxyModel;
 class QTabWidget;
@@ -29,6 +31,13 @@ protected:
 private:
     bool confirmDiscard();
     bool hasPendingEdit() const;
+    void promptCreateNote();
+    void promptRenameNote();
+    void promptRenameBacklinks();
+    void promptImportAttachment();
+    void bindNoteSelection();
+    QString selectedNoteId(const QModelIndex &index) const;
+    void showSearchResults();
     void selectCurrentNote();
     void updateDocument(const QString &text);
     void updatePreview();
@@ -51,15 +60,22 @@ private:
     QTextBrowser *preview_ = nullptr;
     QTabWidget *documentTabs_ = nullptr;
     QComboBox *localeBox_ = nullptr;
+    QAction *newAction_ = nullptr;
+    QAction *renameAction_ = nullptr;
+    QAction *renameBacklinksAction_ = nullptr;
+    QAction *importAttachmentAction_ = nullptr;
     QAction *saveAction_ = nullptr;
     QAction *undoAction_ = nullptr;
     QAction *redoAction_ = nullptr;
     QAction *reloadAction_ = nullptr;
     QAction *graphAction_ = nullptr;
     QTimer *editTimer_ = nullptr;
+    QTimer *searchTimer_ = nullptr;
     bool applyingDocument_ = false;
     bool selectingDocument_ = false;
     bool pendingSave_ = false;
+    bool usingSearchResults_ = false;
+    QMetaObject::Connection noteSelectionConnection_;
 };
 
 #endif

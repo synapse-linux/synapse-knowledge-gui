@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "window.h"
 
 #include "localization.h"
@@ -9,8 +9,11 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
@@ -18,6 +21,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
 #include <QStatusBar>
@@ -62,6 +66,14 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
 
     QToolBar *toolbar = addToolBar(QStringLiteral("main"));
     toolbar->setMovable(false);
+    newAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileIcon),
+                                    QString());
+    renameAction_ = toolbar->addAction(
+        style()->standardIcon(QStyle::SP_FileDialogContentsView), QString());
+    renameBacklinksAction_ = toolbar->addAction(
+        style()->standardIcon(QStyle::SP_ArrowRight), QString());
+    importAttachmentAction_ = toolbar->addAction(
+        style()->standardIcon(QStyle::SP_DialogOpenButton), QString());
     saveAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),
                                      QString());
     undoAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_ArrowBack), QString());
@@ -69,11 +81,19 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     reloadAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_BrowserReload), QString());
     graphAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView),
                                       QString());
+    newAction_->setObjectName(QStringLiteral("newNoteAction"));
+    renameAction_->setObjectName(QStringLiteral("renameNoteAction"));
+    renameBacklinksAction_->setObjectName(
+        QStringLiteral("renameBacklinksAction"));
+    importAttachmentAction_->setObjectName(
+        QStringLiteral("importAttachmentAction"));
     saveAction_->setObjectName(QStringLiteral("saveAction"));
     undoAction_->setObjectName(QStringLiteral("undoAction"));
     redoAction_->setObjectName(QStringLiteral("redoAction"));
     reloadAction_->setObjectName(QStringLiteral("reloadAction"));
     graphAction_->setObjectName(QStringLiteral("graphAction"));
+    newAction_->setShortcut(QKeySequence::New);
+    renameAction_->setShortcut(QKeySequence(Qt::Key_F2));
     saveAction_->setShortcut(QKeySequence::Save);
     undoAction_->setShortcut(QKeySequence::Undo);
     redoAction_->setShortcut(QKeySequence::Redo);
@@ -92,7 +112,9 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     leftLayout->setContentsMargins(10, 10, 6, 10);
     notesLabel_ = new QLabel(left);
     search_ = new QLineEdit(left);
+    search_->setObjectName(QStringLiteral("vaultSearch"));
     notes_ = new QListView(left);
+    notes_->setObjectName(QStringLiteral("noteList"));
     notes_->setSelectionMode(QAbstractItemView::SingleSelection);
     notes_->setUniformItemSizes(true);
     notes_->setTextElideMode(Qt::ElideMiddle);
@@ -160,24 +182,22 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     editTimer_ = new QTimer(this);
     editTimer_->setSingleShot(true);
     editTimer_->setInterval(90);
+    searchTimer_ = new QTimer(this);
+    searchTimer_->setSingleShot(true);
+    searchTimer_->setInterval(300);
 
     connect(search_, &QLineEdit::textChanged, this, [this](const QString &text) {
-        noteFilter_->setFilterFixedString(text.left(255));
-    });
-    connect(notes_->selectionModel(), &QItemSelectionModel::currentChanged, this,
-            [this](const QModelIndex &current) {
-        if (selectingDocument_ || !current.isValid()) return;
-        const QModelIndex source = noteFilter_->mapToSource(current);
-        const QString id = session_->notes()->data(source, NoteModel::IdRole).toString();
-        if (id == session_->currentNoteId()) return;
-        if ((session_->dirty() || hasPendingEdit()) && !confirmDiscard()) {
-            selectCurrentNote();
-            return;
+        if (text.trimmed().isEmpty()) {
+            searchTimer_->stop();
+            session_->clearSearch();
+        } else {
+            searchTimer_->start();
         }
-        editTimer_->stop();
-        pendingSave_ = false;
-        if (!session_->openNote(id, true)) selectCurrentNote();
     });
+    connect(searchTimer_, &QTimer::timeout, this, [this]() {
+        session_->searchVault(search_->text());
+    });
+    bindNoteSelection();
     connect(backlinks_, &QListView::doubleClicked, this, [this](const QModelIndex &index) {
         const QString id = session_->backlinks()->data(index, BacklinkModel::SourceRole).toString();
         if ((session_->dirty() || hasPendingEdit()) && !confirmDiscard()) return;
@@ -194,6 +214,14 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
     connect(editTimer_, &QTimer::timeout, this, [this]() {
         session_->stageDisplayText(editor_->toPlainText());
     });
+    connect(newAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptCreateNote);
+    connect(renameAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptRenameNote);
+    connect(renameBacklinksAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptRenameBacklinks);
+    connect(importAttachmentAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptImportAttachment);
     connect(saveAction_, &QAction::triggered, this, [this]() {
         if (hasPendingEdit()) {
             editTimer_->stop();
@@ -230,6 +258,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
         selectCurrentNote();
         updateState();
     });
+    connect(session_, &KnowledgeSession::searchResultsChanged,
+            this, &KnowledgeWindow::showSearchResults);
     connect(session_, &KnowledgeSession::indexRefreshed, this,
             [this](int refreshed, int reused) {
         statusBar()->showMessage(localization_->text(
@@ -264,6 +294,81 @@ bool KnowledgeWindow::hasPendingEdit() const {
         && editor_->toPlainText() != session_->displayText();
 }
 
+void KnowledgeWindow::promptCreateNote() {
+    if (!session_->canCreate() || hasPendingEdit()) return;
+    bool accepted = false;
+    QString id = QInputDialog::getText(
+        this, localization_->text("synapse.knowledge.prompt.create.title"),
+        localization_->text("synapse.knowledge.prompt.create.label"),
+        QLineEdit::Normal, QString(), &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        id += QStringLiteral(".md");
+    QString title = id.section(QLatin1Char('/'), -1);
+    title.chop(3);
+    const QString initial = QStringLiteral("# ") + title + QStringLiteral("\n\n");
+    session_->createNote(id, initial);
+}
+
+void KnowledgeWindow::promptRenameNote() {
+    if (!session_->canRename() || hasPendingEdit()) return;
+    bool accepted = false;
+    QString id = QInputDialog::getText(
+        this, localization_->text("synapse.knowledge.prompt.rename.title"),
+        localization_->text("synapse.knowledge.prompt.rename.label"),
+        QLineEdit::Normal, session_->currentNoteId(), &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        id += QStringLiteral(".md");
+    session_->renameNote(id);
+}
+
+void KnowledgeWindow::promptRenameBacklinks() {
+    if (!session_->canRenameWithBacklinks() || hasPendingEdit()) return;
+    bool accepted = false;
+    QString id = QInputDialog::getText(
+        this, localization_->text(
+            "synapse.knowledge.prompt.rename-backlinks.title"),
+        localization_->text(
+            "synapse.knowledge.prompt.rename-backlinks.label"),
+        QLineEdit::Normal, session_->currentNoteId(), &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        id += QStringLiteral(".md");
+    session_->renameNoteAndBacklinks(id);
+}
+
+void KnowledgeWindow::promptImportAttachment() {
+    if (!session_->canImportAttachment() || hasPendingEdit()) return;
+    const QString source = QFileDialog::getOpenFileName(
+        this, localization_->text(
+            "synapse.knowledge.prompt.attachment.source-title"));
+    if (source.isEmpty()) return;
+    bool accepted = false;
+    const QString suggested = QFileInfo(source).fileName();
+    const QString id = QInputDialog::getText(
+        this, localization_->text(
+            "synapse.knowledge.prompt.attachment.destination-title"),
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.destination-label"),
+        QLineEdit::Normal, suggested, &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    const QStringList policies = {
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-fail"),
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-deduplicate")};
+    bool policyAccepted = false;
+    const QString policy = QInputDialog::getItem(
+        this, localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-title"),
+        localization_->text(
+            "synapse.knowledge.prompt.attachment.collision-label"),
+        policies, 0, false, &policyAccepted);
+    if (!policyAccepted) return;
+    session_->importAttachment(source, id, policy == policies.at(1));
+}
+
 bool KnowledgeWindow::confirmDiscard() {
     QMessageBox dialog(QMessageBox::Warning,
         localization_->text("synapse.knowledge.prompt.discard.title"),
@@ -280,15 +385,77 @@ bool KnowledgeWindow::confirmDiscard() {
     return dialog.clickedButton() == discard;
 }
 
+void KnowledgeWindow::bindNoteSelection() {
+    QObject::disconnect(noteSelectionConnection_);
+    noteSelectionConnection_ = connect(
+        notes_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex &current) {
+        if (selectingDocument_ || !current.isValid()) return;
+        const QString id = selectedNoteId(current);
+        if (id.isEmpty() || id == session_->currentNoteId()) return;
+        if ((session_->dirty() || hasPendingEdit()) && !confirmDiscard()) {
+            selectCurrentNote();
+            return;
+        }
+        editTimer_->stop();
+        pendingSave_ = false;
+        if (!session_->openNote(id, true)) selectCurrentNote();
+    });
+}
+
+QString KnowledgeWindow::selectedNoteId(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    if (usingSearchResults_)
+        return session_->searchResults()->data(
+            index, SearchResultModel::IdRole).toString();
+    const QModelIndex source = noteFilter_->mapToSource(index);
+    return session_->notes()->data(source, NoteModel::IdRole).toString();
+}
+
+void KnowledgeWindow::showSearchResults() {
+    const bool useResults = session_->searchActive();
+    if (usingSearchResults_ != useResults) {
+        usingSearchResults_ = useResults;
+        notes_->setModel(useResults ? static_cast<QAbstractItemModel *>(
+                                      session_->searchResults())
+                                    : static_cast<QAbstractItemModel *>(noteFilter_));
+        notes_->setUniformItemSizes(!useResults);
+        notes_->setWordWrap(useResults);
+        bindNoteSelection();
+    }
+    if (useResults && search_->text() != session_->searchQuery()) {
+        const QSignalBlocker blocker(search_);
+        search_->setText(session_->searchQuery());
+    } else if (!useResults && !search_->text().isEmpty()) {
+        const QSignalBlocker blocker(search_);
+        search_->clear();
+    }
+    selectCurrentNote();
+    updateState();
+}
+
 void KnowledgeWindow::selectCurrentNote() {
-    const int row = session_->notes()->rowForId(session_->currentNoteId());
-    if (row < 0) return;
-    const QModelIndex source = session_->notes()->index(row, 0);
-    const QModelIndex proxy = noteFilter_->mapFromSource(source);
-    if (!proxy.isValid()) return;
+    QModelIndex visible;
+    if (usingSearchResults_) {
+        const int row = session_->searchResults()->rowForId(session_->currentNoteId());
+        if (row >= 0) visible = session_->searchResults()->index(row, 0);
+    } else {
+        const int row = session_->notes()->rowForId(session_->currentNoteId());
+        if (row >= 0) {
+            const QModelIndex source = session_->notes()->index(row, 0);
+            visible = noteFilter_->mapFromSource(source);
+        }
+    }
+    if (!visible.isValid()) {
+        selectingDocument_ = true;
+        notes_->clearSelection();
+        notes_->setCurrentIndex({});
+        selectingDocument_ = false;
+        return;
+    }
     selectingDocument_ = true;
-    notes_->setCurrentIndex(proxy);
-    notes_->scrollTo(proxy);
+    notes_->setCurrentIndex(visible);
+    notes_->scrollTo(visible);
     selectingDocument_ = false;
 }
 
@@ -323,6 +490,12 @@ void KnowledgeWindow::updateState() {
     editor_->setReadOnly(session_->busy() || session_->conflicted()
                          || session_->currentNoteId().isEmpty());
     const bool pending = hasPendingEdit();
+    newAction_->setEnabled(session_->canCreate() && !pending);
+    renameAction_->setEnabled(session_->canRename() && !pending);
+    renameBacklinksAction_->setEnabled(
+        session_->canRenameWithBacklinks() && !pending);
+    importAttachmentAction_->setEnabled(
+        session_->canImportAttachment() && !pending);
     saveAction_->setEnabled(session_->canSave()
         || (!session_->busy() && !session_->conflicted() && pending));
     undoAction_->setEnabled(!pending && session_->canUndo());
@@ -358,6 +531,12 @@ void KnowledgeWindow::retranslate() {
     notesLabel_->setText(localization_->text("synapse.knowledge.notes.label"));
     search_->setPlaceholderText(localization_->text("synapse.knowledge.search.placeholder"));
     backlinksLabel_->setText(localization_->text("synapse.knowledge.backlinks.label"));
+    newAction_->setText(localization_->text("synapse.knowledge.action.new"));
+    renameAction_->setText(localization_->text("synapse.knowledge.action.rename"));
+    renameBacklinksAction_->setText(localization_->text(
+        "synapse.knowledge.action.rename-backlinks"));
+    importAttachmentAction_->setText(localization_->text(
+        "synapse.knowledge.action.import-attachment"));
     saveAction_->setText(localization_->text("synapse.knowledge.action.save"));
     undoAction_->setText(localization_->text("synapse.knowledge.action.undo"));
     redoAction_->setText(localization_->text("synapse.knowledge.action.redo"));
@@ -372,6 +551,12 @@ void KnowledgeWindow::retranslate() {
     search_->setAccessibleName(localization_->text("synapse.knowledge.search.placeholder"));
     editor_->setAccessibleName(localization_->text("synapse.knowledge.source.label"));
     preview_->setAccessibleName(localization_->text("synapse.knowledge.preview.label"));
+    newAction_->setToolTip(localization_->text("synapse.knowledge.action.new"));
+    renameAction_->setToolTip(localization_->text("synapse.knowledge.action.rename"));
+    renameBacklinksAction_->setToolTip(localization_->text(
+        "synapse.knowledge.action.rename-backlinks"));
+    importAttachmentAction_->setToolTip(localization_->text(
+        "synapse.knowledge.action.import-attachment"));
     graphAction_->setToolTip(localization_->text("synapse.knowledge.action.graph"));
     backlinks_->setAccessibleName(localization_->text("synapse.knowledge.backlinks.label"));
     localeBox_->setAccessibleName(localization_->text("synapse.knowledge.locale.label"));
