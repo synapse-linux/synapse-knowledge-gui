@@ -70,6 +70,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
                                     QString());
     renameAction_ = toolbar->addAction(
         style()->standardIcon(QStyle::SP_FileDialogContentsView), QString());
+    renameBacklinksAction_ = toolbar->addAction(
+        style()->standardIcon(QStyle::SP_ArrowRight), QString());
     importAttachmentAction_ = toolbar->addAction(
         style()->standardIcon(QStyle::SP_DialogOpenButton), QString());
     saveAction_ = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton),
@@ -81,6 +83,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
                                       QString());
     newAction_->setObjectName(QStringLiteral("newNoteAction"));
     renameAction_->setObjectName(QStringLiteral("renameNoteAction"));
+    renameBacklinksAction_->setObjectName(
+        QStringLiteral("renameBacklinksAction"));
     importAttachmentAction_->setObjectName(
         QStringLiteral("importAttachmentAction"));
     saveAction_->setObjectName(QStringLiteral("saveAction"));
@@ -214,6 +218,8 @@ KnowledgeWindow::KnowledgeWindow(KnowledgeSession *session,
             this, &KnowledgeWindow::promptCreateNote);
     connect(renameAction_, &QAction::triggered,
             this, &KnowledgeWindow::promptRenameNote);
+    connect(renameBacklinksAction_, &QAction::triggered,
+            this, &KnowledgeWindow::promptRenameBacklinks);
     connect(importAttachmentAction_, &QAction::triggered,
             this, &KnowledgeWindow::promptImportAttachment);
     connect(saveAction_, &QAction::triggered, this, [this]() {
@@ -315,6 +321,21 @@ void KnowledgeWindow::promptRenameNote() {
     if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
         id += QStringLiteral(".md");
     session_->renameNote(id);
+}
+
+void KnowledgeWindow::promptRenameBacklinks() {
+    if (!session_->canRenameWithBacklinks() || hasPendingEdit()) return;
+    bool accepted = false;
+    QString id = QInputDialog::getText(
+        this, localization_->text(
+            "synapse.knowledge.prompt.rename-backlinks.title"),
+        localization_->text(
+            "synapse.knowledge.prompt.rename-backlinks.label"),
+        QLineEdit::Normal, session_->currentNoteId(), &accepted).trimmed();
+    if (!accepted || id.isEmpty()) return;
+    if (!id.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        id += QStringLiteral(".md");
+    session_->renameNoteAndBacklinks(id);
 }
 
 void KnowledgeWindow::promptImportAttachment() {
@@ -471,6 +492,8 @@ void KnowledgeWindow::updateState() {
     const bool pending = hasPendingEdit();
     newAction_->setEnabled(session_->canCreate() && !pending);
     renameAction_->setEnabled(session_->canRename() && !pending);
+    renameBacklinksAction_->setEnabled(
+        session_->canRenameWithBacklinks() && !pending);
     importAttachmentAction_->setEnabled(
         session_->canImportAttachment() && !pending);
     saveAction_->setEnabled(session_->canSave()
@@ -510,6 +533,8 @@ void KnowledgeWindow::retranslate() {
     backlinksLabel_->setText(localization_->text("synapse.knowledge.backlinks.label"));
     newAction_->setText(localization_->text("synapse.knowledge.action.new"));
     renameAction_->setText(localization_->text("synapse.knowledge.action.rename"));
+    renameBacklinksAction_->setText(localization_->text(
+        "synapse.knowledge.action.rename-backlinks"));
     importAttachmentAction_->setText(localization_->text(
         "synapse.knowledge.action.import-attachment"));
     saveAction_->setText(localization_->text("synapse.knowledge.action.save"));
@@ -528,6 +553,8 @@ void KnowledgeWindow::retranslate() {
     preview_->setAccessibleName(localization_->text("synapse.knowledge.preview.label"));
     newAction_->setToolTip(localization_->text("synapse.knowledge.action.new"));
     renameAction_->setToolTip(localization_->text("synapse.knowledge.action.rename"));
+    renameBacklinksAction_->setToolTip(localization_->text(
+        "synapse.knowledge.action.rename-backlinks"));
     importAttachmentAction_->setToolTip(localization_->text(
         "synapse.knowledge.action.import-attachment"));
     graphAction_->setToolTip(localization_->text("synapse.knowledge.action.graph"));

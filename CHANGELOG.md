@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.1.0-alpha.5 - Unreleased
+## 0.1.0-alpha.6 - Unreleased
+
+- Add an explicit Rename and Rewrite Backlinks action while preserving the
+  namespace-only F2 rename path.
+- Reopen every saved backlink source, validate its Knowledge identity, delegate
+  semantic target ranges to Synapse Doc and construct one canonical Editor CAS
+  transaction.
+- Preview the exact transaction before one write, accept only source/result
+  hashes bound to the same plan, and never retry a conflict or ambiguous result.
+- Preserve labels, headings, blocks, Markdown titles and relative paths while
+  refreshing the saved-vault index after the separate rename/rewrite sequence.
+
+## 0.1.0-alpha.5
 
 - Re-license the first-party Qt client and localization tooling under the MIT License.
 - Add explicit local attachment import backed only by

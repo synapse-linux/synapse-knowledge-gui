@@ -12,7 +12,9 @@
 #include <QTemporaryDir>
 
 #include <functional>
+#include <memory>
 
+class BacklinkRewriteState;
 class QJsonObject;
 
 class KnowledgeSession final : public QObject {
@@ -41,6 +43,7 @@ public:
     bool canSave() const;
     bool canCreate() const;
     bool canRename() const;
+    bool canRenameWithBacklinks() const;
     bool canImportAttachment() const;
     bool canOpenGraph() const;
     bool previewAvailable() const;
@@ -57,6 +60,7 @@ public:
     void save();
     void createNote(const QString &id, const QString &initialText);
     void renameNote(const QString &destinationId);
+    void renameNoteAndBacklinks(const QString &destinationId);
     void importAttachment(const QString &sourcePath,
                           const QString &destinationId,
                           bool deduplicate = false);
@@ -81,6 +85,7 @@ signals:
     void noteCreated(bool success, const QString &id);
     void noteRenamed(bool success, const QString &sourceId,
                      const QString &destinationId);
+    void backlinksRewritten(bool success, int files, int replacements);
     void attachmentImported(bool success, const QString &destinationId,
                             bool deduplicated);
 
@@ -128,6 +133,27 @@ private:
                      const QByteArray &expectedContent) const;
     bool parseRename(const QJsonObject &object, const QString &sourceId,
                      const QString &destinationId) const;
+    void beginRename(const QString &destinationId,
+                     const std::shared_ptr<BacklinkRewriteState> &rewrite);
+    void prepareNextBacklinkFile(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite);
+    bool writeDocRewritePlan(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite,
+        QString *pathOut) const;
+    bool parseDocRewrite(const QJsonObject &object,
+                         const std::shared_ptr<BacklinkRewriteState> &rewrite);
+    bool writeBacklinkTransactionPlan(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite,
+        QString *pathOut) const;
+    void runBacklinkTransactionPreview(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite);
+    bool parseBacklinkRewrite(
+        const QJsonObject &object,
+        const std::shared_ptr<BacklinkRewriteState> &rewrite,
+        bool expectWrite) const;
+    static QString backlinkTarget(const QString &kind,
+                                  const QString &sourceId,
+                                  const QString &destinationId);
     bool prepareAttachmentSource(const QString &sourcePath, quint64 revision,
                                  QString *temporaryPath, QString *sha256,
                                  qint64 *sourceBytes) const;
@@ -194,6 +220,7 @@ private:
     quint64 createRevision_ = 0;
     quint64 renameRevision_ = 0;
     quint64 attachmentRevision_ = 0;
+    std::shared_ptr<BacklinkRewriteState> backlinkRewrite_;
     QString searchQuery_;
     bool searchRunning_ = false;
     bool searchPending_ = false;

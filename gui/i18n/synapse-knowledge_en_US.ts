@@ -13,6 +13,7 @@
   <message id="synapse.knowledge.preview.unavailable"><source>Synapse Doc could not render this source safely.</source><translation>Synapse Doc could not render this source safely.</translation></message>
   <message id="synapse.knowledge.action.new"><source>New note</source><translation>New note</translation></message>
   <message id="synapse.knowledge.action.rename"><source>Rename note</source><translation>Rename note</translation></message>
+  <message id="synapse.knowledge.action.rename-backlinks"><source>Rename and rewrite backlinks</source><translation>Rename and rewrite backlinks</translation></message>
   <message id="synapse.knowledge.action.import-attachment"><source>Import attachment</source><translation>Import attachment</translation></message>
   <message id="synapse.knowledge.action.save"><source>Save</source><translation>Save</translation></message>
   <message id="synapse.knowledge.action.undo"><source>Undo</source><translation>Undo</translation></message>
@@ -28,6 +29,8 @@
   <message id="synapse.knowledge.prompt.create.label"><source>Vault-relative note path</source><translation>Vault-relative note path</translation></message>
   <message id="synapse.knowledge.prompt.rename.title"><source>Rename note</source><translation>Rename note</translation></message>
   <message id="synapse.knowledge.prompt.rename.label"><source>New vault-relative path (backlinks are not rewritten)</source><translation>New vault-relative path (backlinks are not rewritten)</translation></message>
+  <message id="synapse.knowledge.prompt.rename-backlinks.title"><source>Rename note and rewrite backlinks</source><translation>Rename note and rewrite backlinks</translation></message>
+  <message id="synapse.knowledge.prompt.rename-backlinks.label"><source>New vault-relative path; backlink sources are updated in a separate all-or-nothing transaction</source><translation>New vault-relative path; backlink sources are updated in a separate all-or-nothing transaction</translation></message>
   <message id="synapse.knowledge.prompt.attachment.source-title"><source>Select a local attachment</source><translation>Select a local attachment</translation></message>
   <message id="synapse.knowledge.prompt.attachment.destination-title"><source>Import attachment</source><translation>Import attachment</translation></message>
   <message id="synapse.knowledge.prompt.attachment.destination-label"><source>Vault-relative destination (parent must already exist)</source><translation>Vault-relative destination (parent must already exist)</translation></message>
@@ -53,6 +56,15 @@
   <message id="synapse.knowledge.status.rename-conflict"><source>The source changed or the destination already exists.</source><translation>The source changed or the destination already exists.</translation></message>
   <message id="synapse.knowledge.status.rename-error"><source>Synapse Editor could not start the rename.</source><translation>Synapse Editor could not start the rename.</translation></message>
   <message id="synapse.knowledge.status.rename-uncertain"><source>The Editor rename receipt was invalid; the vault will be reconciled without retrying.</source><translation>The Editor rename receipt was invalid; the vault will be reconciled without retrying.</translation></message>
+  <message id="synapse.knowledge.status.backlink-planning"><source>Validating backlink source ranges through Synapse Doc…</source><translation>Validating backlink source ranges through Synapse Doc…</translation></message>
+  <message id="synapse.knowledge.status.backlink-preview"><source>Previewing the multi-file backlink transaction…</source><translation>Previewing the multi-file backlink transaction…</translation></message>
+  <message id="synapse.knowledge.status.backlink-writing"><source>Publishing all backlink replacements through Synapse Editor…</source><translation>Publishing all backlink replacements through Synapse Editor…</translation></message>
+  <message id="synapse.knowledge.status.renamed-backlinks"><source>Renamed note to %1 and rewrote all validated backlinks</source><translation>Renamed note to %1 and rewrote all validated backlinks</translation></message>
+  <message id="synapse.knowledge.status.backlink-plan-error"><source>Synapse Doc could not produce an exact backlink rewrite plan; nothing was renamed.</source><translation>Synapse Doc could not produce an exact backlink rewrite plan; nothing was renamed.</translation></message>
+  <message id="synapse.knowledge.status.backlink-plan-conflict"><source>A backlink source changed while planning; nothing was renamed.</source><translation>A backlink source changed while planning; nothing was renamed.</translation></message>
+  <message id="synapse.knowledge.status.backlink-conflict"><source>The note was renamed, but a backlink source changed; no backlink file was rewritten.</source><translation>The note was renamed, but a backlink source changed; no backlink file was rewritten.</translation></message>
+  <message id="synapse.knowledge.status.backlink-error"><source>The note was renamed, but the backlink transaction could not start.</source><translation>The note was renamed, but the backlink transaction could not start.</translation></message>
+  <message id="synapse.knowledge.status.backlink-uncertain"><source>The note was renamed, but the backlink transaction result is uncertain and was not retried.</source><translation>The note was renamed, but the backlink transaction result is uncertain and was not retried.</translation></message>
   <message id="synapse.knowledge.status.attachment-importing"><source>Importing %1 through Synapse Editor…</source><translation>Importing %1 through Synapse Editor…</translation></message>
   <message id="synapse.knowledge.status.attachment-imported"><source>Imported %1 atomically</source><translation>Imported %1 atomically</translation></message>
   <message id="synapse.knowledge.status.attachment-deduplicated"><source>Reused identical attachment %1</source><translation>Reused identical attachment %1</translation></message>

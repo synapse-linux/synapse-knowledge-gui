@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -669,6 +670,213 @@ private slots:
                  QByteArray("occupied\n"));
         QCOMPARE(readFile(countPath).count('\n'), mutations.size() + 1);
         QCOMPARE(readFile(homePath), home);
+    }
+
+    void renameAndBacklinksUsesDocAndEditorTransactions() {
+        const QString knowledge = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString editor = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_CHART");
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QString vault = temporary.path() + QStringLiteral("/vault");
+        const QString cache = temporary.path() + QStringLiteral("/cache");
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/folder")));
+        QVERIFY(QDir().mkpath(vault + QStringLiteral("/docs")));
+        QVERIFY(QDir().mkpath(cache));
+        for (const QString &directory : {vault, cache,
+                 vault + QStringLiteral("/folder"),
+                 vault + QStringLiteral("/docs")}) {
+            QVERIFY(QFile::setPermissions(directory, QFileDevice::ReadOwner
+                | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        }
+        const QByteArray home("# Home\n\n## Part\n\nAuthoritative bytes.\n");
+        const QByteArray reference(
+            "# Reference\n\n[[Home]] [[Home#Part|Label]] ![[Home]]\n");
+        const QByteArray nested(
+            "# Nested\n\n[Home](../Home.md#Part \"Keep title\")\n");
+        const QString homePath = vault + QStringLiteral("/Home.md");
+        const QString referencePath = vault + QStringLiteral("/Reference.md");
+        const QString nestedPath = vault + QStringLiteral("/docs/Reference.md");
+        const QString destinationId = QStringLiteral("folder/New Home.md");
+        const QString destinationPath = vault + QLatin1Char('/') + destinationId;
+        QVERIFY(writeFile(homePath, home));
+        QVERIFY(writeFile(referencePath, reference));
+        QVERIFY(writeFile(nestedPath, nested));
+        struct stat before;
+        QVERIFY(::stat(homePath.toUtf8().constData(), &before) == 0);
+        ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC", doc.toUtf8());
+        ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                           cache.toUtf8());
+
+        LocalizationManager localization;
+        QVERIFY(localization.initialize(QStringLiteral("en_US")));
+        KnowledgeSession session(knowledge, editor, doc, chart);
+        KnowledgeWindow window(&session, &localization);
+        QSignalSpy initial(&session, &KnowledgeSession::initialLoadFinished);
+        QSignalSpy renamed(&session, &KnowledgeSession::noteRenamed);
+        QSignalSpy rewritten(&session, &KnowledgeSession::backlinksRewritten);
+        QSignalSpy refreshed(&session, &KnowledgeSession::indexRefreshed);
+        session.openVault(vault, QStringLiteral("Home.md"));
+        QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+        QVERIFY(initial.first().first().toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(session.backlinks()->rowCount(), 4, 15000);
+        QVERIFY(session.canRenameWithBacklinks());
+        auto *action = window.findChild<QAction *>(
+            QStringLiteral("renameBacklinksAction"));
+        QVERIFY(action && action->isEnabled());
+
+        QTimer::singleShot(0, [destinationId]() {
+            for (QWidget *widget : QApplication::topLevelWidgets()) {
+                auto *dialog = qobject_cast<QInputDialog *>(widget);
+                if (!dialog) continue;
+                dialog->setTextValue(destinationId);
+                dialog->accept();
+                return;
+            }
+        });
+        action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), 1, 30000);
+        QVERIFY(renamed.last().at(0).toBool());
+        QCOMPARE(renamed.last().at(1).toString(), QStringLiteral("Home.md"));
+        QCOMPARE(renamed.last().at(2).toString(), destinationId);
+        QTRY_COMPARE_WITH_TIMEOUT(rewritten.size(), 1, 30000);
+        QVERIFY(rewritten.last().at(0).toBool());
+        QCOMPARE(rewritten.last().at(1).toInt(), 2);
+        QCOMPARE(rewritten.last().at(2).toInt(), 4);
+        QVERIFY(!QFileInfo::exists(homePath));
+        QCOMPARE(readFile(destinationPath), home);
+        QCOMPARE(readFile(referencePath), QByteArray(
+            "# Reference\n\n[[folder/New Home]] "
+            "[[folder/New Home#Part|Label]] ![[folder/New Home]]\n"));
+        QCOMPARE(readFile(nestedPath), QByteArray(
+            "# Nested\n\n[Home](<../folder/New Home.md#Part> \"Keep title\")\n"));
+        struct stat after;
+        QVERIFY(::stat(destinationPath.toUtf8().constData(), &after) == 0);
+        QCOMPARE(after.st_dev, before.st_dev);
+        QCOMPARE(after.st_ino, before.st_ino);
+        QTRY_VERIFY_WITH_TIMEOUT(!refreshed.isEmpty(), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(), destinationId, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.backlinks()->rowCount(), 4, 15000);
+        QVERIFY(!session.dirty());
+        QVERIFY(!session.conflicted());
+        QVERIFY(session.canRenameWithBacklinks());
+        QDirIterator iterator(vault, QStringList() << QStringLiteral(
+            ".synapse-editor-*.tmp"), QDir::Files | QDir::Hidden,
+            QDirIterator::Subdirectories);
+        QVERIFY(!iterator.hasNext());
+    }
+
+    void backlinkRewriteConflictsAndReceiptsFailClosedWithoutRetry() {
+        const QString knowledge = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_BACKEND");
+        const QString realEditor = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_EDITOR");
+        const QString doc = qEnvironmentVariable("SYNAPSE_KNOWLEDGE_TEST_DOC");
+        const QString chart = qEnvironmentVariable(
+            "SYNAPSE_KNOWLEDGE_TEST_CHART");
+        const QList<QByteArray> modes = {"conflict", "malformed"};
+        for (const QByteArray &mode : modes) {
+            QTemporaryDir temporary;
+            QVERIFY(temporary.isValid());
+            const QString vault = temporary.path() + QStringLiteral("/vault");
+            const QString cache = temporary.path() + QStringLiteral("/cache");
+            QVERIFY(QDir().mkpath(vault + QStringLiteral("/folder")));
+            QVERIFY(QDir().mkpath(cache));
+            for (const QString &directory : {vault, cache,
+                     vault + QStringLiteral("/folder")}) {
+                QVERIFY(QFile::setPermissions(directory, QFileDevice::ReadOwner
+                    | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            }
+            const QByteArray home("# Home\n");
+            const QByteArray first("# First\n\n[[Home]]\n");
+            const QByteArray second("# Second\n\n[[Home]]\n");
+            const QString firstPath = vault + QStringLiteral("/A.md");
+            const QString secondPath = vault + QStringLiteral("/B.md");
+            QVERIFY(writeFile(vault + QStringLiteral("/Home.md"), home));
+            QVERIFY(writeFile(firstPath, first));
+            QVERIFY(writeFile(secondPath, second));
+            const QString countPath = temporary.path()
+                + QStringLiteral("/write-count");
+            const QString wrapper = temporary.path()
+                + QStringLiteral("/editor-wrapper");
+            const QByteArray script = QByteArrayLiteral(
+                "#!/bin/sh\n"
+                "if [ \"${1-}\" != rewrite-backlinks ]; then exec \"$SK_BACKLINK_REAL\" \"$@\"; fi\n"
+                "write=0\n"
+                "for argument in \"$@\"; do [ \"$argument\" = --write ] && write=1; done\n"
+                "if [ \"$write\" -eq 0 ]; then exec \"$SK_BACKLINK_REAL\" \"$@\"; fi\n"
+                "printf '%s\\n' write >>\"$SK_BACKLINK_COUNT\"\n"
+                "if [ \"$SK_BACKLINK_MODE\" = conflict ]; then\n"
+                " printf '%s\\n' external >>\"$SK_BACKLINK_CONFLICT_FILE\"\n"
+                " exec \"$SK_BACKLINK_REAL\" \"$@\"\n"
+                "fi\n"
+                "packet=$(mktemp); \"$SK_BACKLINK_REAL\" \"$@\" >\"$packet\"\n"
+                "status=$?\n"
+                "if [ \"$status\" -ne 0 ]; then rm -f \"$packet\"; exit \"$status\"; fi\n"
+                "python3 - \"$packet\" <<'PY'\n"
+                "import json,sys\n"
+                "j=json.load(open(sys.argv[1])); j['schema']='synapse.editor.backlink-rewrite/v2'\n"
+                "json.dump(j,sys.stdout,separators=(',',':'))\n"
+                "PY\n"
+                "status=$?; rm -f \"$packet\"; exit $status\n");
+            QVERIFY(writeFile(wrapper, script));
+            QVERIFY(QFile::setPermissions(wrapper, QFileDevice::ReadOwner
+                | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+            ScopedEnvironment docEnvironment("SYNAPSE_KNOWLEDGE_DOC",
+                                             doc.toUtf8());
+            ScopedEnvironment cacheEnvironment("SYNAPSE_KNOWLEDGE_CACHE_HOME",
+                                                cache.toUtf8());
+            ScopedEnvironment realEnvironment("SK_BACKLINK_REAL",
+                                               realEditor.toUtf8());
+            ScopedEnvironment countEnvironment("SK_BACKLINK_COUNT",
+                                                countPath.toUtf8());
+            ScopedEnvironment conflictEnvironment("SK_BACKLINK_CONFLICT_FILE",
+                                                   secondPath.toUtf8());
+            ScopedEnvironment modeEnvironment("SK_BACKLINK_MODE", mode);
+
+            KnowledgeSession session(knowledge, wrapper, doc, chart);
+            QSignalSpy initial(&session,
+                               &KnowledgeSession::initialLoadFinished);
+            QSignalSpy renamed(&session, &KnowledgeSession::noteRenamed);
+            QSignalSpy rewritten(&session,
+                                 &KnowledgeSession::backlinksRewritten);
+            session.openVault(vault, QStringLiteral("Home.md"));
+            QTRY_COMPARE_WITH_TIMEOUT(initial.size(), 1, 10000);
+            QVERIFY(initial.first().first().toBool());
+            QTRY_COMPARE_WITH_TIMEOUT(session.backlinks()->rowCount(), 2,
+                                      15000);
+            session.renameNoteAndBacklinks(
+                QStringLiteral("folder/New Home.md"));
+            QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), 1, 30000);
+            QVERIFY(renamed.last().at(0).toBool());
+            QTRY_COMPARE_WITH_TIMEOUT(rewritten.size(), 1, 30000);
+            QVERIFY(!rewritten.last().at(0).toBool());
+            QCOMPARE(readFile(countPath).count('\n'), 1);
+            QVERIFY(!QFileInfo::exists(vault + QStringLiteral("/Home.md")));
+            QCOMPARE(readFile(vault + QStringLiteral("/folder/New Home.md")),
+                     home);
+            if (mode == QByteArray("conflict")) {
+                QCOMPARE(readFile(firstPath), first);
+                QCOMPARE(readFile(secondPath),
+                         second + QByteArray("external\n"));
+            } else {
+                QCOMPARE(readFile(firstPath),
+                         QByteArray("# First\n\n[[folder/New Home]]\n"));
+                QCOMPARE(readFile(secondPath),
+                         QByteArray("# Second\n\n[[folder/New Home]]\n"));
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(session.currentNoteId(),
+                                      QStringLiteral("folder/New Home.md"),
+                                      15000);
+            QDirIterator iterator(vault, QStringList() << QStringLiteral(
+                ".synapse-editor-*.tmp"), QDir::Files | QDir::Hidden,
+                QDirIterator::Subdirectories);
+            QVERIFY(!iterator.hasNext());
+        }
     }
 
     void renameNoteUsesEditorAuthorityWithoutRewritingBacklinks() {

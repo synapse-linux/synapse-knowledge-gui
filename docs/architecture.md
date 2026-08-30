@@ -2,8 +2,8 @@
 
 ```text
 synapse-knowledge ── notes / search / backlinks / graph ─┐
-synapse-doc ─────── source-ranged presentation ├─► Synapse Knowledge GUI
-synapse-editor ─ document / plan / create / rename / attachment / watch ┤  │
+synapse-doc ─ presentation / typed link rewrite plan ├─► Synapse Knowledge GUI
+synapse-editor ─ document / create / rename / backlink transaction / attachment / watch ┤  │
 synapse-chart ────── validated view receipt ────┘          ▼
                                                    native Qt 6 widgets
 ```
@@ -43,8 +43,22 @@ SHA-256 directly to Synapse Editor. Only a `rename/v1` receipt bound to both IDs
 the current bytes and `renamed=true` is accepted. Success refreshes Knowledge and
 opens the destination. Typed conflicts keep the source session; every ambiguous
 post-write result blocks editing and reconciles destination first, then source,
-without retrying. No backlink note is submitted to Editor, so this gate cannot
-rewrite incoming links.
+without retrying. No backlink note is submitted to Editor, so this
+namespace-only gate cannot rewrite incoming links.
+
+The separate rename-with-backlinks action freezes the saved backlink inventory
+before namespace mutation. Each source is reopened through Editor and its hash is
+matched to the Knowledge inventory. Doc then revalidates the full link ranges and
+semantic fields using its own parser and returns only exact target preimages and
+replacement bytes. The GUI computes deterministic post-rename target spelling
+but never parses Markdown.
+
+Only after every file has a bounded result hash does the client rename the note.
+It then submits one canonical Editor plan, validates a no-write preview and sends
+one write request. Editor owns all multi-file exchanges and rollback. A typed
+conflict leaves every backlink file unchanged even though the prior namespace
+rename remains valid. Ambiguous post-write outcomes are not retried; index
+reconciliation determines visible saved state.
 
 Attachment import is independent from the active Markdown note. The client reads
 an explicitly selected local regular file into a private mode-`0600` bounded

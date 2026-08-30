@@ -11,9 +11,12 @@
 - Treat vault-relative note IDs and provider content as untrusted. Validate exact
   keys, schema majors, bounds, UTF-8 ranges, hashes and aggregate counts before
   projection into Qt models.
-- Every explicit write belongs to Synapse Editor. Preview belongs to Synapse Doc;
-  graph rendering belongs to Synapse Chart; indexing and search belong to
-  Synapse Knowledge.
+- Every explicit write belongs to Synapse Editor. Preview and Markdown-semantic
+  rewrite ranges belong to Synapse Doc; graph rendering belongs to Synapse
+  Chart; indexing, resolution and search belong to Synapse Knowledge.
+- Namespace rename and backlink rewrite are separate transactions. Preview the
+  exact multi-file Editor plan before one write, never retry ambiguous outcomes,
+  and refresh the authoritative saved-vault index after either result.
 - Provider execution uses direct `QProcess` argument arrays under deterministic
   `C.UTF-8`, bounded stdout/stderr and timeouts, with whole-process-group teardown.
 - Support the exact 64 pinned workspace locales with stable translation IDs,
