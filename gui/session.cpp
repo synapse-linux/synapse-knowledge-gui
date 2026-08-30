@@ -12,13 +12,41 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
+
+struct BacklinkRewriteFileState {
+    QString sourceId;
+    QString effectiveId;
+    QString baseSha256;
+    qint64 baseBytes = 0;
+    QByteArray raw;
+    QVector<BacklinkModel::Record> links;
+    QJsonArray editorOperations;
+    QString resultSha256;
+    qint64 resultBytes = 0;
+};
+
+class BacklinkRewriteState final {
+public:
+    quint64 revision = 0;
+    QString sourceId;
+    QString destinationId;
+    QVector<BacklinkRewriteFileState> files;
+    int currentFile = 0;
+    int replacements = 0;
+    qint64 aggregateBaseBytes = 0;
+    qint64 aggregateResultBytes = 0;
+    QString transactionPlanPath;
+    QString transactionPlanSha256;
+};
 
 namespace {
 
@@ -40,6 +68,9 @@ constexpr int kMaximumSearchQueryBytes = 256;
 constexpr int kMaximumSearchResults = 50;
 constexpr int kMaximumSearchSnippetBytes = 320;
 constexpr int kMaximumSearchOutput = 2 * 1024 * 1024;
+constexpr int kMaximumBacklinkFiles = 1024;
+constexpr int kMaximumBacklinkReplacements = 4096;
+constexpr qint64 kMaximumBacklinkBytes = 64LL * 1024LL * 1024LL;
 
 bool boundedString(const QJsonObject &object, const QString &key, int maximumBytes,
                    QString *value) {
@@ -143,6 +174,11 @@ bool KnowledgeSession::canRename() const {
         && validSha256(vaultSha256_) && validSha256(baseSha256_)
         && baseRaw_.size() <= kMaximumSourceBytes;
 }
+bool KnowledgeSession::canRenameWithBacklinks() const {
+    return canRename() && backlinks_.rowCount() > 0
+        && backlinks_.rowCount() <= kMaximumBacklinkReplacements
+        && planDirectorySafe_ && !backlinkRewrite_;
+}
 bool KnowledgeSession::canImportAttachment() const {
     return !busy_ && !dirty_ && !conflicted_ && !searchRunning_
         && !vaultPath_.isEmpty() && validSha256(vaultSha256_)
@@ -197,6 +233,7 @@ void KnowledgeSession::openVault(const QString &path, const QString &initialNote
     ++createRevision_;
     ++renameRevision_;
     ++attachmentRevision_;
+    backlinkRewrite_.reset();
     clearSearch();
     previewPending_ = false;
     initialAwaitingPreview_ = false;
@@ -1397,29 +1434,440 @@ bool KnowledgeSession::parseRename(const QJsonObject &object,
         baseRaw_, QCryptographicHash::Sha256).toHex()) == sourceSha;
 }
 
+QString KnowledgeSession::backlinkTarget(const QString &kind,
+                                          const QString &sourceId,
+                                          const QString &destinationId) {
+    if (!validRelativeId(sourceId) || !validRelativeId(destinationId)) return {};
+    if (kind == QStringLiteral("wikilink") || kind == QStringLiteral("embed")) {
+        QString target = destinationId;
+        target.chop(3);
+        return target;
+    }
+    if (kind != QStringLiteral("markdown") && kind != QStringLiteral("image"))
+        return {};
+    QStringList sourceParts = sourceId.split(QLatin1Char('/'));
+    QStringList destinationParts = destinationId.split(QLatin1Char('/'));
+    sourceParts.removeLast();
+    int common = 0;
+    while (common < sourceParts.size() && common < destinationParts.size()
+           && sourceParts.at(common) == destinationParts.at(common)) common++;
+    QStringList relative;
+    for (int index = common; index < sourceParts.size(); ++index)
+        relative.append(QStringLiteral(".."));
+    for (int index = common; index < destinationParts.size(); ++index)
+        relative.append(destinationParts.at(index));
+    return relative.join(QLatin1Char('/'));
+}
+
 void KnowledgeSession::renameNote(const QString &destinationId) {
+    beginRename(destinationId, {});
+}
+
+void KnowledgeSession::renameNoteAndBacklinks(const QString &destinationId) {
     const QString sourceId = currentNoteId_;
-    if (!canRename() || !validRelativeId(destinationId)
+    if (!canRenameWithBacklinks() || !validRelativeId(destinationId)
         || destinationId == sourceId) {
         setStatus(QStringLiteral("synapse.knowledge.status.rename-invalid"));
         emit noteRenamed(false, sourceId, destinationId);
+        emit backlinksRewritten(false, 0, 0);
         return;
     }
+    QMap<QString, QVector<BacklinkModel::Record>> grouped;
+    for (int row = 0; row < backlinks_.rowCount(); ++row) {
+        const BacklinkModel::Record *record = backlinks_.recordAt(row);
+        if (!record || !validRelativeId(record->source)) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-plan-error"));
+            emit noteRenamed(false, sourceId, destinationId);
+            emit backlinksRewritten(false, 0, 0);
+            return;
+        }
+        grouped[record->source].append(*record);
+    }
+    if (grouped.isEmpty() || grouped.size() > kMaximumBacklinkFiles) {
+        setStatus(QStringLiteral("synapse.knowledge.status.backlink-plan-error"));
+        emit noteRenamed(false, sourceId, destinationId);
+        emit backlinksRewritten(false, 0, 0);
+        return;
+    }
+
+    auto rewrite = std::make_shared<BacklinkRewriteState>();
+    rewrite->revision = ++renameRevision_;
+    rewrite->sourceId = sourceId;
+    rewrite->destinationId = destinationId;
+    for (auto iterator = grouped.cbegin(); iterator != grouped.cend(); ++iterator) {
+        const int noteRow = notes_.rowForId(iterator.key());
+        const NoteModel::Record *note = notes_.recordAt(noteRow);
+        if (!note || note->status != QStringLiteral("parsed")
+            || !validSha256(note->sourceSha256)
+            || note->sourceBytes < 0 || note->sourceBytes > kMaximumSourceBytes
+            || rewrite->aggregateBaseBytes > kMaximumBacklinkBytes
+                                           - note->sourceBytes) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-plan-error"));
+            emit noteRenamed(false, sourceId, destinationId);
+            emit backlinksRewritten(false, 0, 0);
+            return;
+        }
+        BacklinkRewriteFileState file;
+        file.sourceId = iterator.key();
+        file.effectiveId = file.sourceId == sourceId
+            ? destinationId : file.sourceId;
+        file.baseSha256 = note->sourceSha256;
+        file.baseBytes = note->sourceBytes;
+        file.links = iterator.value();
+        std::sort(file.links.begin(), file.links.end(),
+                  [](const BacklinkModel::Record &left,
+                     const BacklinkModel::Record &right) {
+            return left.startByte < right.startByte;
+        });
+        qint64 previousEnd = -1;
+        for (const BacklinkModel::Record &link : file.links) {
+            if (link.startByte < 0 || link.endByte <= link.startByte
+                || link.endByte > file.baseBytes
+                || (previousEnd >= 0 && link.startByte < previousEnd)
+                || backlinkTarget(link.kind, file.effectiveId,
+                                  destinationId).isEmpty()) {
+                setStatus(QStringLiteral(
+                    "synapse.knowledge.status.backlink-plan-error"));
+                emit noteRenamed(false, sourceId, destinationId);
+                emit backlinksRewritten(false, 0, 0);
+                return;
+            }
+            previousEnd = link.endByte;
+        }
+        if (rewrite->replacements > kMaximumBacklinkReplacements
+                                  - file.links.size()) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-plan-error"));
+            emit noteRenamed(false, sourceId, destinationId);
+            emit backlinksRewritten(false, 0, 0);
+            return;
+        }
+        rewrite->aggregateBaseBytes += file.baseBytes;
+        rewrite->replacements += file.links.size();
+        rewrite->files.append(std::move(file));
+    }
+    if (rewrite->replacements <= 0
+        || rewrite->replacements > kMaximumBacklinkReplacements) {
+        setStatus(QStringLiteral("synapse.knowledge.status.backlink-plan-error"));
+        emit noteRenamed(false, sourceId, destinationId);
+        emit backlinksRewritten(false, 0, 0);
+        return;
+    }
+    backlinkRewrite_ = rewrite;
     clearSearch();
-    const quint64 revision = ++renameRevision_;
     ++watchRevision_;
+    setStatus(QStringLiteral("synapse.knowledge.status.backlink-planning"));
+    prepareNextBacklinkFile(rewrite);
+}
+
+bool KnowledgeSession::writeDocRewritePlan(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite,
+        QString *pathOut) const {
+    if (!rewrite || !pathOut || rewrite->currentFile < 0
+        || rewrite->currentFile >= rewrite->files.size()) return false;
+    const BacklinkRewriteFileState &file = rewrite->files.at(
+        rewrite->currentFile);
+    QJsonArray operations;
+    for (const BacklinkModel::Record &link : file.links) {
+        QJsonObject operation;
+        operation.insert(QStringLiteral("kind"), link.kind);
+        operation.insert(QStringLiteral("startByte"), link.startByte);
+        operation.insert(QStringLiteral("endByte"), link.endByte);
+        operation.insert(QStringLiteral("heading"), link.heading);
+        operation.insert(QStringLiteral("block"), link.block);
+        operation.insert(QStringLiteral("label"), link.label);
+        operation.insert(QStringLiteral("newTarget"),
+            backlinkTarget(link.kind, file.effectiveId,
+                           rewrite->destinationId));
+        operations.append(operation);
+    }
+    QJsonObject plan;
+    plan.insert(QStringLiteral("schema"),
+                QStringLiteral("synapse.doc.link-rewrite-plan/v1"));
+    plan.insert(QStringLiteral("sourceSha256"), file.baseSha256);
+    plan.insert(QStringLiteral("operations"), operations);
+    const QByteArray data = QJsonDocument(plan).toJson(QJsonDocument::Compact);
+    if (data.isEmpty() || data.size() > kMaximumPlanBytes) return false;
+    return writeDerivedFile(QStringLiteral("backlink-doc-%1-%2.json")
+        .arg(rewrite->revision).arg(rewrite->currentFile), data, pathOut);
+}
+
+bool KnowledgeSession::parseDocRewrite(
+        const QJsonObject &object,
+        const std::shared_ptr<BacklinkRewriteState> &rewrite) {
+    if (!rewrite || rewrite->currentFile < 0
+        || rewrite->currentFile >= rewrite->files.size()
+        || !exactKeys(object, {QStringLiteral("schema"),
+            QStringLiteral("sourceSha256"), QStringLiteral("sourceBytes"),
+            QStringLiteral("operations")})) return false;
+    BacklinkRewriteFileState &file = rewrite->files[rewrite->currentFile];
+    QString schema;
+    QString sourceSha;
+    qint64 sourceBytes = 0;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.doc.link-rewrite/v1")
+        || !boundedString(object, QStringLiteral("sourceSha256"), 64,
+                          &sourceSha)
+        || sourceSha != file.baseSha256
+        || !boundedInteger(object, QStringLiteral("sourceBytes"), 0,
+                           kMaximumSourceBytes, &sourceBytes)
+        || sourceBytes != file.baseBytes
+        || !object.value(QStringLiteral("operations")).isArray()) return false;
+    const QJsonArray values = object.value(QStringLiteral("operations")).toArray();
+    if (values.size() != file.links.size()) return false;
+    QJsonArray editorOperations;
+    qint64 previousEnd = -1;
+    QByteArray result = file.raw;
+    for (int index = values.size() - 1; index >= 0; --index) {
+        if (!values.at(index).isObject()) return false;
+        const QJsonObject operation = values.at(index).toObject();
+        if (!exactKeys(operation, {QStringLiteral("kind"),
+                QStringLiteral("linkStartByte"), QStringLiteral("linkEndByte"),
+                QStringLiteral("startByte"), QStringLiteral("endByte"),
+                QStringLiteral("before"), QStringLiteral("text")})) return false;
+        const BacklinkModel::Record &link = file.links.at(index);
+        QString kind;
+        QString before;
+        QString text;
+        qint64 linkStart = 0, linkEnd = 0, start = 0, end = 0;
+        if (!boundedString(operation, QStringLiteral("kind"), 16, &kind)
+            || kind != link.kind
+            || !boundedInteger(operation, QStringLiteral("linkStartByte"), 0,
+                               file.baseBytes, &linkStart)
+            || !boundedInteger(operation, QStringLiteral("linkEndByte"),
+                               linkStart, file.baseBytes, &linkEnd)
+            || linkStart != link.startByte || linkEnd != link.endByte
+            || !boundedInteger(operation, QStringLiteral("startByte"), linkStart,
+                               linkEnd, &start)
+            || !boundedInteger(operation, QStringLiteral("endByte"), start + 1,
+                               linkEnd, &end)
+            || !boundedString(operation, QStringLiteral("before"),
+                              kMaximumSourceBytes, &before)
+            || !boundedString(operation, QStringLiteral("text"),
+                              kMaximumSourceBytes, &text)
+            || !validEditorText(before, kMaximumSourceBytes)
+            || !validEditorText(text, kMaximumSourceBytes)
+            || !utf8Boundary(file.raw, start) || !utf8Boundary(file.raw, end))
+            return false;
+        const QByteArray beforeBytes = before.toUtf8();
+        const QByteArray textBytes = text.toUtf8();
+        if (beforeBytes.size() != end - start
+            || file.raw.mid(start, end - start) != beforeBytes
+            || beforeBytes == textBytes) return false;
+        QJsonObject editorOperation;
+        editorOperation.insert(QStringLiteral("startByte"), start);
+        editorOperation.insert(QStringLiteral("endByte"), end);
+        editorOperation.insert(QStringLiteral("before"), before);
+        editorOperation.insert(QStringLiteral("text"), text);
+        editorOperations.prepend(editorOperation);
+        result.replace(start, end - start, textBytes);
+    }
+    for (const QJsonValue &value : editorOperations) {
+        const QJsonObject operation = value.toObject();
+        const qint64 start = operation.value(QStringLiteral("startByte")).toInteger();
+        const qint64 end = operation.value(QStringLiteral("endByte")).toInteger();
+        if (previousEnd >= 0 && start < previousEnd) return false;
+        previousEnd = end;
+    }
+    if (result.size() > kMaximumSourceBytes
+        || !validEditorText(QString::fromUtf8(result), kMaximumSourceBytes)
+        || QString::fromUtf8(result).toUtf8() != result) return false;
+    const QString resultSha = QString::fromLatin1(QCryptographicHash::hash(
+        result, QCryptographicHash::Sha256).toHex());
+    if (!validSha256(resultSha) || resultSha == file.baseSha256
+        || rewrite->aggregateResultBytes > kMaximumBacklinkBytes - result.size())
+        return false;
+    file.editorOperations = editorOperations;
+    file.resultSha256 = resultSha;
+    file.resultBytes = result.size();
+    rewrite->aggregateResultBytes += result.size();
+    return true;
+}
+
+void KnowledgeSession::prepareNextBacklinkFile(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite) {
+    if (!rewrite || backlinkRewrite_ != rewrite
+        || rewrite->revision != renameRevision_) return;
+    if (rewrite->currentFile >= rewrite->files.size()) {
+        QString planPath;
+        if (!writeBacklinkTransactionPlan(rewrite, &planPath)) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-plan-error"));
+            emit noteRenamed(false, rewrite->sourceId,
+                             rewrite->destinationId);
+            emit backlinksRewritten(false, 0, 0);
+            backlinkRewrite_.reset();
+            startWatcher();
+            return;
+        }
+        rewrite->transactionPlanPath = planPath;
+        beginRename(rewrite->destinationId, rewrite);
+        return;
+    }
+    BacklinkRewriteFileState &file = rewrite->files[rewrite->currentFile];
+    const QString path = sourcePath(file.sourceId);
+    if (path.isEmpty()) {
+        setStatus(QStringLiteral("synapse.knowledge.status.backlink-plan-error"));
+        emit noteRenamed(false, rewrite->sourceId, rewrite->destinationId);
+        emit backlinksRewritten(false, 0, 0);
+        backlinkRewrite_.reset();
+        startWatcher();
+        return;
+    }
+    runJson(editorProvider_, {QStringLiteral("inspect"), path,
+            QStringLiteral("--format"), QStringLiteral("json")},
+            kMaximumJsonOutput, 15000,
+            [this, rewrite, path](int exitCode, const QJsonObject &object,
+                                 const QString &reason) {
+        if (backlinkRewrite_ != rewrite
+            || rewrite->revision != renameRevision_) return;
+        BacklinkRewriteFileState &current = rewrite->files[
+            rewrite->currentFile];
+        QByteArray raw;
+        QString sha;
+        if (!reason.isEmpty() || exitCode != 0
+            || !parseDocument(object, &raw, &sha)
+            || sha != current.baseSha256 || raw.size() != current.baseBytes) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-plan-conflict"));
+            emit noteRenamed(false, rewrite->sourceId,
+                             rewrite->destinationId);
+            emit backlinksRewritten(false, 0, 0);
+            backlinkRewrite_.reset();
+            startWatcher();
+            return;
+        }
+        current.raw = raw;
+        QString docPlanPath;
+        if (!writeDocRewritePlan(rewrite, &docPlanPath)) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-plan-error"));
+            emit noteRenamed(false, rewrite->sourceId,
+                             rewrite->destinationId);
+            emit backlinksRewritten(false, 0, 0);
+            backlinkRewrite_.reset();
+            startWatcher();
+            return;
+        }
+        runJson(docProvider_, {QStringLiteral("rewrite-links"), path,
+                QStringLiteral("--plan"), docPlanPath,
+                QStringLiteral("--format"), QStringLiteral("json")},
+                kMaximumJsonOutput, 30000,
+                [this, rewrite, docPlanPath](int docExit,
+                        const QJsonObject &docObject,
+                        const QString &docReason) {
+            QFile::remove(docPlanPath);
+            if (backlinkRewrite_ != rewrite
+                || rewrite->revision != renameRevision_) return;
+            if (!docReason.isEmpty() || docExit != 0
+                || !parseDocRewrite(docObject, rewrite)) {
+                setStatus(QStringLiteral(
+                    "synapse.knowledge.status.backlink-plan-error"));
+                emit noteRenamed(false, rewrite->sourceId,
+                                 rewrite->destinationId);
+                emit backlinksRewritten(false, 0, 0);
+                backlinkRewrite_.reset();
+                startWatcher();
+                return;
+            }
+            rewrite->currentFile++;
+            prepareNextBacklinkFile(rewrite);
+        });
+    });
+}
+
+bool KnowledgeSession::writeBacklinkTransactionPlan(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite,
+        QString *pathOut) const {
+    if (!rewrite || !pathOut || rewrite->files.isEmpty()
+        || rewrite->files.size() > kMaximumBacklinkFiles
+        || rewrite->replacements <= 0
+        || rewrite->replacements > kMaximumBacklinkReplacements) return false;
+    QVector<int> order;
+    order.reserve(rewrite->files.size());
+    for (int index = 0; index < rewrite->files.size(); ++index)
+        order.append(index);
+    std::sort(order.begin(), order.end(), [rewrite](int left, int right) {
+        const QByteArray leftId = rewrite->files.at(left).effectiveId.toUtf8();
+        const QByteArray rightId = rewrite->files.at(right).effectiveId.toUtf8();
+        return std::strcmp(leftId.constData(), rightId.constData()) < 0;
+    });
+    QJsonArray files;
+    QString previousId;
+    for (int index : order) {
+        const BacklinkRewriteFileState &file = rewrite->files.at(index);
+        if (!validRelativeId(file.effectiveId) || file.effectiveId == previousId
+            || !validSha256(file.baseSha256)
+            || !validSha256(file.resultSha256)
+            || file.editorOperations.isEmpty()) return false;
+        QJsonObject item;
+        item.insert(QStringLiteral("noteId"), file.effectiveId);
+        item.insert(QStringLiteral("baseSha256"), file.baseSha256);
+        item.insert(QStringLiteral("baseBytes"), file.baseBytes);
+        item.insert(QStringLiteral("operations"), file.editorOperations);
+        files.append(item);
+        previousId = file.effectiveId;
+    }
+    QJsonObject plan;
+    plan.insert(QStringLiteral("schema"),
+                QStringLiteral("synapse.editor.backlink-rewrite-plan/v1"));
+    plan.insert(QStringLiteral("sourceNoteId"), rewrite->sourceId);
+    plan.insert(QStringLiteral("destinationNoteId"), rewrite->destinationId);
+    plan.insert(QStringLiteral("files"), files);
+    const QByteArray data = QJsonDocument(plan).toJson(QJsonDocument::Compact);
+    if (data.isEmpty() || data.size() > kMaximumPlanBytes) return false;
+    rewrite->transactionPlanSha256 = QString::fromLatin1(
+        QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    return validSha256(rewrite->transactionPlanSha256)
+        && writeDerivedFile(QStringLiteral("backlink-transaction-%1.json")
+                            .arg(rewrite->revision), data, pathOut);
+}
+
+void KnowledgeSession::beginRename(
+        const QString &destinationId,
+        const std::shared_ptr<BacklinkRewriteState> &rewrite) {
+    const QString sourceId = currentNoteId_;
+    const bool rewriteValid = rewrite && backlinkRewrite_ == rewrite
+        && rewrite->sourceId == sourceId
+        && rewrite->destinationId == destinationId
+        && rewrite->revision == renameRevision_
+        && !rewrite->transactionPlanPath.isEmpty();
+    if ((!rewrite && !canRename())
+        || (rewrite && (!rewriteValid || busy_ || dirty_ || conflicted_))
+        || !validRelativeId(destinationId) || destinationId == sourceId) {
+        setStatus(QStringLiteral("synapse.knowledge.status.rename-invalid"));
+        emit noteRenamed(false, sourceId, destinationId);
+        if (rewrite) {
+            QFile::remove(rewrite->transactionPlanPath);
+            emit backlinksRewritten(false, 0, 0);
+            backlinkRewrite_.reset();
+        }
+        return;
+    }
+    if (!rewrite) {
+        clearSearch();
+        ++watchRevision_;
+    }
+    const quint64 revision = rewrite ? rewrite->revision : ++renameRevision_;
     setStatus(QStringLiteral("synapse.knowledge.status.renaming"));
     runJson(editorProvider_, {QStringLiteral("rename"), vaultPath_, sourceId,
             destinationId, QStringLiteral("--base-sha256"), baseSha256_,
             QStringLiteral("--write"), QStringLiteral("--format"),
             QStringLiteral("json")}, 64 * 1024, 30000,
-            [this, revision, sourceId, destinationId](
+            [this, revision, sourceId, destinationId, rewrite](
                     int exitCode, const QJsonObject &object,
                     const QString &reason) {
         if (revision != renameRevision_) return;
         if (exitCode == 3) {
             setStatus(QStringLiteral("synapse.knowledge.status.rename-conflict"));
             emit noteRenamed(false, sourceId, destinationId);
+            if (rewrite) {
+                QFile::remove(rewrite->transactionPlanPath);
+                emit backlinksRewritten(false, 0, 0);
+                backlinkRewrite_.reset();
+            }
             startWatcher();
             return;
         }
@@ -1433,15 +1881,163 @@ void KnowledgeSession::renameNote(const QString &destinationId) {
                 ? QStringLiteral("synapse.knowledge.status.rename-error")
                 : QStringLiteral("synapse.knowledge.status.rename-uncertain"));
             emit noteRenamed(false, sourceId, destinationId);
+            if (rewrite) {
+                QFile::remove(rewrite->transactionPlanPath);
+                emit backlinksRewritten(false, 0, 0);
+                backlinkRewrite_.reset();
+            }
             if (definitelyNotStarted) startWatcher();
             else refreshIndexAfterMutation(destinationId, sourceId);
             return;
         }
         setConflict();
-        setStatus(QStringLiteral("synapse.knowledge.status.renamed"),
-                  destinationId);
         emit noteRenamed(true, sourceId, destinationId);
-        refreshIndexAfterMutation(destinationId, sourceId);
+        if (rewrite) {
+            setStatus(QStringLiteral(
+                "synapse.knowledge.status.backlink-preview"));
+            runBacklinkTransactionPreview(rewrite);
+        } else {
+            setStatus(QStringLiteral("synapse.knowledge.status.renamed"),
+                      destinationId);
+            refreshIndexAfterMutation(destinationId, sourceId);
+        }
+    });
+}
+
+bool KnowledgeSession::parseBacklinkRewrite(
+        const QJsonObject &object,
+        const std::shared_ptr<BacklinkRewriteState> &rewrite,
+        bool expectWrite) const {
+    if (!rewrite || !exactKeys(object, {QStringLiteral("schema"),
+            QStringLiteral("sourceNoteId"), QStringLiteral("destinationNoteId"),
+            QStringLiteral("planSha256"), QStringLiteral("files"),
+            QStringLiteral("replacements"), QStringLiteral("wrote"),
+            QStringLiteral("results")})) return false;
+    QString schema, source, destination, planSha;
+    qint64 files = 0, replacements = 0;
+    bool wrote = false;
+    if (!boundedString(object, QStringLiteral("schema"), 96, &schema)
+        || schema != QStringLiteral("synapse.editor.backlink-rewrite/v1")
+        || !boundedString(object, QStringLiteral("sourceNoteId"),
+                          kMaximumPathBytes - 1, &source)
+        || source != rewrite->sourceId
+        || !boundedString(object, QStringLiteral("destinationNoteId"),
+                          kMaximumPathBytes - 1, &destination)
+        || destination != rewrite->destinationId
+        || !boundedString(object, QStringLiteral("planSha256"), 64, &planSha)
+        || planSha != rewrite->transactionPlanSha256
+        || !boundedInteger(object, QStringLiteral("files"), 1,
+                           kMaximumBacklinkFiles, &files)
+        || files != rewrite->files.size()
+        || !boundedInteger(object, QStringLiteral("replacements"), 1,
+                           kMaximumBacklinkReplacements, &replacements)
+        || replacements != rewrite->replacements
+        || !boundedBoolean(object, QStringLiteral("wrote"), &wrote)
+        || wrote != expectWrite
+        || !object.value(QStringLiteral("results")).isArray()) return false;
+    const QJsonArray values = object.value(QStringLiteral("results")).toArray();
+    if (values.size() != files) return false;
+    QSet<QString> seen;
+    QString previousId;
+    qint64 observedReplacements = 0;
+    for (const QJsonValue &value : values) {
+        if (!value.isObject()) return false;
+        const QJsonObject item = value.toObject();
+        if (!exactKeys(item, {QStringLiteral("noteId"),
+                QStringLiteral("baseSha256"), QStringLiteral("resultSha256"),
+                QStringLiteral("baseBytes"), QStringLiteral("resultBytes"),
+                QStringLiteral("replacements")})) return false;
+        QString id, baseSha, resultSha;
+        qint64 baseBytes = 0, resultBytes = 0, itemReplacements = 0;
+        if (!boundedString(item, QStringLiteral("noteId"),
+                           kMaximumPathBytes - 1, &id)
+            || !validRelativeId(id) || seen.contains(id)
+            || (!previousId.isEmpty()
+                && std::strcmp(id.toUtf8().constData(),
+                               previousId.toUtf8().constData()) <= 0)
+            || !boundedString(item, QStringLiteral("baseSha256"), 64, &baseSha)
+            || !boundedString(item, QStringLiteral("resultSha256"), 64,
+                              &resultSha)
+            || !validSha256(baseSha) || !validSha256(resultSha)
+            || !boundedInteger(item, QStringLiteral("baseBytes"), 0,
+                               kMaximumSourceBytes, &baseBytes)
+            || !boundedInteger(item, QStringLiteral("resultBytes"), 0,
+                               kMaximumSourceBytes, &resultBytes)
+            || !boundedInteger(item, QStringLiteral("replacements"), 1,
+                               kMaximumBacklinkReplacements,
+                               &itemReplacements)) return false;
+        const BacklinkRewriteFileState *expected = nullptr;
+        for (const BacklinkRewriteFileState &file : rewrite->files)
+            if (file.effectiveId == id) { expected = &file; break; }
+        if (!expected || baseSha != expected->baseSha256
+            || resultSha != expected->resultSha256
+            || baseBytes != expected->baseBytes
+            || resultBytes != expected->resultBytes
+            || itemReplacements != expected->editorOperations.size()) return false;
+        seen.insert(id);
+        previousId = id;
+        observedReplacements += itemReplacements;
+    }
+    return observedReplacements == replacements;
+}
+
+void KnowledgeSession::runBacklinkTransactionPreview(
+        const std::shared_ptr<BacklinkRewriteState> &rewrite) {
+    if (!rewrite || backlinkRewrite_ != rewrite
+        || rewrite->revision != renameRevision_) return;
+    const QStringList previewArguments = {QStringLiteral("rewrite-backlinks"),
+        vaultPath_, QStringLiteral("--plan"), rewrite->transactionPlanPath,
+        QStringLiteral("--format"), QStringLiteral("json")};
+    runJson(editorProvider_, previewArguments, kMaximumJsonOutput, 30000,
+            [this, rewrite, previewArguments](int exitCode,
+                    const QJsonObject &object, const QString &reason) {
+        if (backlinkRewrite_ != rewrite
+            || rewrite->revision != renameRevision_) return;
+        if (exitCode == 3 || !reason.isEmpty() || exitCode != 0
+            || !parseBacklinkRewrite(object, rewrite, false)) {
+            QFile::remove(rewrite->transactionPlanPath);
+            setStatus(exitCode == 3
+                ? QStringLiteral("synapse.knowledge.status.backlink-conflict")
+                : QStringLiteral("synapse.knowledge.status.backlink-error"));
+            emit backlinksRewritten(false, rewrite->files.size(),
+                                     rewrite->replacements);
+            backlinkRewrite_.reset();
+            refreshIndexAfterMutation(rewrite->destinationId,
+                                      rewrite->sourceId);
+            return;
+        }
+        QStringList writeArguments = previewArguments;
+        writeArguments.insert(writeArguments.size() - 2,
+                              QStringLiteral("--write"));
+        setStatus(QStringLiteral("synapse.knowledge.status.backlink-writing"));
+        runJson(editorProvider_, writeArguments, kMaximumJsonOutput, 120000,
+                [this, rewrite](int writeExit, const QJsonObject &writeObject,
+                                const QString &writeReason) {
+            QFile::remove(rewrite->transactionPlanPath);
+            if (backlinkRewrite_ != rewrite
+                || rewrite->revision != renameRevision_) return;
+            const bool valid = writeReason.isEmpty() && writeExit == 0
+                && parseBacklinkRewrite(writeObject, rewrite, true);
+            if (valid) {
+                setStatus(QStringLiteral(
+                    "synapse.knowledge.status.renamed-backlinks"),
+                    rewrite->destinationId);
+                emit backlinksRewritten(true, rewrite->files.size(),
+                                         rewrite->replacements);
+            } else {
+                setStatus(writeExit == 3
+                    ? QStringLiteral(
+                        "synapse.knowledge.status.backlink-conflict")
+                    : QStringLiteral(
+                        "synapse.knowledge.status.backlink-uncertain"));
+                emit backlinksRewritten(false, rewrite->files.size(),
+                                         rewrite->replacements);
+            }
+            const QString destination = rewrite->destinationId;
+            const QString source = rewrite->sourceId;
+            backlinkRewrite_.reset();
+            refreshIndexAfterMutation(destination, source);
+        });
     });
 }
 

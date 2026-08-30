@@ -33,6 +33,7 @@ private:
     bool hasPendingEdit() const;
     void promptCreateNote();
     void promptRenameNote();
+    void promptRenameBacklinks();
     void promptImportAttachment();
     void bindNoteSelection();
     QString selectedNoteId(const QModelIndex &index) const;
@@ -61,6 +62,7 @@ private:
     QComboBox *localeBox_ = nullptr;
     QAction *newAction_ = nullptr;
     QAction *renameAction_ = nullptr;
+    QAction *renameBacklinksAction_ = nullptr;
     QAction *importAttachmentAction_ = nullptr;
     QAction *saveAction_ = nullptr;
     QAction *undoAction_ = nullptr;

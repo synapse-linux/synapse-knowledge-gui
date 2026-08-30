@@ -10,7 +10,8 @@ The authoritative providers remain separate executables:
   note metadata, backlinks and graph projection;
 - `synapse-doc`: Markdown presentation contracts;
 - `synapse-editor`: lossless preview, history, exclusive create/rename,
-  attachment import, watch and explicit atomic writes;
+  attachment import, multi-file backlink transactions, watch and explicit
+  atomic writes;
 - `synapse-chart`: validated graph layout and interactive rendering.
 
 The GUI invokes those providers with bounded direct argument arrays and accepts
@@ -48,8 +49,15 @@ Production discovery uses the installed sibling executable or `/usr/bin`.
 - The client never parses Markdown or writes a note directly.
 - New-note bytes are staged only in a private temporary and published exclusively
   by `synapse.editor.create/v1`; existing paths are never replaced.
-- Rename delegates a clean current note to `synapse.editor.rename/v1` with its
-  exact base hash. It never replaces a destination or rewrites backlinks.
+- Namespace-only rename delegates a clean current note to
+  `synapse.editor.rename/v1` with its exact base hash and never replaces a
+  destination.
+- The separate “Rename and rewrite backlinks” action first validates every
+  Knowledge backlink occurrence through Synapse Doc, then renames the note, dry
+  runs the exact Editor transaction and performs one all-or-nothing
+  `synapse.editor.backlink-rewrite/v1` write. A conflict changes no backlink
+  file; an ambiguous write is never retried and is reconciled through the
+  authoritative index.
 - Ambiguous rename results are never retried; the derived inventory is refreshed
   and editing remains blocked until authoritative state is reloaded.
 - Local attachments are copied to a bounded private source snapshot and imported
@@ -65,5 +73,11 @@ Production discovery uses the installed sibling executable or `/usr/bin`.
 
 Only `en_US` is production-complete in this incubation branch. The other 63
 pinned locale catalogs are explicit development fallbacks pending human review.
+
+The scoped Knowledge MVP includes saved-vault inventory/search, lossless source
+editing, semantic preview, graph delegation, exclusive create/rename, local
+attachment import and explicit multi-file backlink rewrite. Cloud sync,
+executable plugins, mobile clients and semantic/AI recall remain separate future
+products or gates.
 
 Packaging and Synapse OS composition are separate acceptance gates.

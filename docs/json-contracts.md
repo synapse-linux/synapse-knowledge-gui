@@ -31,7 +31,8 @@ formatting. Targets are not activated as anchors or rich-text tooltips.
 ## Synapse Editor
 
 The client consumes `synapse.editor.document/v1`, `plan/v1`, `result/v1`,
-`create/v1`, `rename/v1`, `attachment-import/v1` and `watch/v1`. Raw source bytes
+`create/v1`, `rename/v1`, `backlink-rewrite-plan/v1`,
+`backlink-rewrite/v1`, `attachment-import/v1` and `watch/v1`. Raw source bytes
 remain authoritative. A mutation requires explicit user action and a verified
 post-write receipt. Existing note writes additionally require an exact base hash.
 
@@ -50,8 +51,26 @@ and the hash/size must match the clean loaded Editor bytes. `renamed` must be
 true. A typed source/destination conflict is not retried. Any other post-write
 failure or malformed receipt is ambiguous: editing is blocked and the Knowledge
 inventory is rebuilt, preferring the destination when present and otherwise the
-source. The client never requests backlink rewriting or submits another note as
-part of rename.
+source. Namespace-only rename never requests backlink rewriting or submits
+another note as part of that transaction.
+
+The explicit rename-with-backlinks workflow captures the saved Knowledge
+backlink set before rename. For every source it reopens exact Editor bytes,
+requires their note-inventory hash/size, and invokes
+`synapse.doc.link-rewrite-plan/v1`/`link-rewrite/v1`. The client validates every
+full-link and target range, kind, preimage, result hash and aggregate bound before
+creating an Editor plan. Wikilinks use the unambiguous vault-root destination
+stem; Markdown links use a deterministic path relative to the source note's
+post-rename identity.
+
+After the namespace rename succeeds, the exact aggregate plan is first invoked
+without `--write`. The preview and write receipts must match the same plan
+SHA-256, source/destination IDs, canonical file ordering, per-file base/result
+hashes and replacement counts. Only then is one `--write` sent. A typed conflict
+means no backlink file changed. Any other malformed or failed post-write result
+is ambiguous and is never retried; the saved-vault index is refreshed. The
+rename remains a separate completed transaction even when backlink planning or
+publication fails.
 
 For attachment import the client requires exactly `schema`, `attachmentId`,
 `sourceSha256`, `sourceBytes`, `mode`, `collision`, `imported` and
