@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+= Synapse Knowledge GUI — User Manual
+:doctype: article
+:toc: left
+:toclevels: 3
+:icons: font
+:sectlinks:
+:imagesdir: images
+
+This manual explains how to launch and use **Synapse Knowledge GUI**
+(`0.1.0-alpha.6`), the unprivileged Qt 6 Widgets desktop client for local
+Markdown vaults. For system design, C4 diagrams, and security boundaries, see
+link:../arc42/arc42-template.adoc[Architecture Documentation (arc42)].
+
+== Getting Started
+
+=== Prerequisites
+
+Synapse Knowledge GUI delegates all vault operations to four independent CLI
+tools. Ensure all four executables are installed alongside
+`synapse-knowledge-gui` or in `/usr/bin`:
+
+* `synapse-knowledge`
+* `synapse-editor`
+* `synapse-doc`
+* `synapse-chart`
+
+If any provider is missing or not executable, startup fails immediately with
+exit code `2` and prints an error to stderr.
+
+=== Launching the Application
+
+Pass an absolute path to a local, non-symlink Markdown vault directory:
+
+[source,sh]
+----
+synapse-knowledge-gui --vault /path/to/vault
+----
+
+You may also launch directly on a specific vault-relative note or override the
+interface language from the pinned 64-locale set:
+
+[source,sh]
+----
+synapse-knowledge-gui --vault /path/to/vault --note Home.md --locale en_US
+----
+
+On desktop environments supporting Freedesktop `.desktop` files, opening a
+folder with **Synapse Knowledge** (`org.synapse.Knowledge.desktop`) launches
+`synapse-knowledge-gui --vault %f`.
+
+== Workspace Overview
+
+The main window (`1180×760` default, minimum `760×480`) is divided into four
+areas:
+
+1. **Top Toolbar** — actions for **New note**, **Rename note**, **Rename and
+   rewrite backlinks**, **Import attachment**, **Save**, **Undo**, **Redo**,
+   **Reload**, **Open local graph**, and the **Language** selector.
+2. **Left Sidebar (`Notes`)** — vault search input (`Search note contents`) and
+   scrollable list of vault notes (or ranked search matches when a query is
+   active).
+3. **Right Document Pane** — note title and vault-relative ID header, warning
+   banners (conflict or invalid syntax), tabbed **Markdown source** editor and
+   **Rendered preview** view, and the **Backlinks** list at the bottom.
+4. **Status Bar** — live status messages (note count, save/index refresh
+   counts, search progress, mutation receipts, and error notices).
+
+// TODO: capture screenshot of main workspace showing toolbar, left Notes sidebar, Rendered preview tab, and Backlinks pane in en_US
+
+== Core Workflows
+
+=== Navigating Notes and Backlinks
+
+* Click any entry in the **Notes** list to open it. `synapse-editor` loads the
+  exact saved UTF-8 source, `synapse-knowledge` loads incoming **Backlinks**,
+  and `synapse-doc` renders the **Rendered preview** tab.
+* Double-click any entry in the **Backlinks** pane to jump directly to the
+  referencing note.
+* If the active note has unsaved edits, switching notes, reloading, or closing
+  the window prompts **Discard unsaved changes?** with **Cancel** as the
+  default safe action.
+
+// TODO: capture screenshot of navigating a note with Backlinks populated and the Discard unsaved changes confirmation dialog
+
+=== Searching the Vault (Private Full-Text Search)
+
+1. Click the **Search note contents** field above the Notes list and type a
+   query (up to 256 UTF-8 bytes; control characters are rejected).
+2. After a **300 ms** pause, the GUI queries `synapse-knowledge search` over
+   the saved vault index and displays up to **50** ranked matching notes with
+   plain-text source snippets.
+3. Click any search result to open that note.
+4. Clear the search box to cancel pending searches and return immediately to
+   the full **Notes** inventory.
+
+NOTE: Search operates strictly against the **saved** vault index. Unsaved edits
+appear in search results only after you save the note and the index refreshes.
+
+// TODO: capture screenshot of active debounced full-text search results showing ranked snippets in the left sidebar
+
+=== Lossless Note Editing and Live Semantic Preview
+
+1. Switch to the **Markdown source** tab to edit the note in a fixed-width
+   editor.
+2. Edits are staged automatically after a **90 ms** typing pause through
+   `synapse-editor apply` (dry-run). Original UTF-8 BOMs, dominant CRLF/LF line
+   endings, and untouched bytes are preserved losslessly.
+3. Use **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z`) to step through the
+   Editor-backed history (up to 4,096 operations or an 8 MiB plan per unsaved
+   session).
+4. Switch to the **Rendered preview** tab at any time to inspect the
+   `synapse-doc` native preview of your Editor-approved unsaved or saved text.
+   Preview renders headings, lists, code blocks, quotes, admonitions, inline
+   formatting, tags, and link indicators without HTML, JavaScript, or remote
+   media loading.
+5. Click **Save** (`Ctrl+S`) to publish the note atomically through
+   `synapse-editor --write`. After saving, `synapse-knowledge index` refreshes
+   the vault index and reports changed/reused note counts in the status bar.
+
+NOTE: If a note has invalid knowledge syntax, an amber/dark banner notifies you
+that *This note has invalid knowledge syntax. Source editing remains lossless.*
+You can continue editing and saving safely.
+
+// TODO: capture screenshot of Markdown source editing tab side-by-side or switching with the Rendered preview tab
+
+=== Creating a New Note (`Ctrl+N`)
+
+1. Ensure the current note has no unsaved edits or external conflicts.
+2. Click **New note** or press `Ctrl+N`.
+3. Enter a safe, non-hidden vault-relative path (for example `notes/design.md`
+   or `notes/design`; `.md` is appended automatically if omitted). Paths with
+   leading `/`, `..`, or dot-prefixed segments are rejected.
+4. `synapse-editor` creates the note exclusively with a starter `# <title>`
+   heading (`0600` permissions) without ever overwriting an existing file. On
+   success, the vault index refreshes and the new note opens automatically.
+
+// TODO: capture screenshot of Create a new note dialog and newly created note opened in the editor
+
+=== Renaming a Note Without Rewriting Backlinks (`F2`)
+
+Use **Rename note** (`F2`) for an atomic namespace-only rename when you do
+**not** want other files modified:
+
+1. Ensure the current note is saved (clean) and has no external conflict.
+2. Click **Rename note** or press `F2`.
+3. Enter a distinct, safe, non-hidden vault-relative `.md` path (`.md` is
+   appended if omitted).
+4. `synapse-editor rename` verifies the exact saved SHA-256 and atomically
+   moves the note without overwriting an existing destination. Incoming
+   backlinks in other notes are **not** modified.
+
+// TODO: capture screenshot of F2 Rename note dialog showing the explicit "(backlinks are not rewritten)" prompt
+
+=== Rename and Rewrite Backlinks (Two-Phase Safe Refactoring)
+
+Use **Rename and rewrite backlinks** when the current note is clean,
+non-conflicted, and has at least one saved backlink (up to 4,096 backlink
+occurrences across at most 1,024 files, ≤ 64 MiB aggregate):
+
+1. Click **Rename and rewrite backlinks** on the toolbar.
+2. Enter the new vault-relative `.md` path.
+3. The GUI executes a strict multi-step sequence:
+   * **Pre-rename validation:** Reopens every saved backlink source via
+     `synapse-editor` and validates every link span through `synapse-doc
+     rewrite-links` (computing vault-root stems for wikilinks/embeds and
+     relative paths for Markdown/image links). If any source changed or fails
+     validation, **nothing is renamed or rewritten**.
+   * **Transaction 1 (Namespace Rename):** Atomically renames the active note
+     via `synapse-editor rename --write`.
+   * **Transaction 2 (All-or-Nothing Backlink Rewrite):** Runs a dry-run
+     preview of the canonical multi-file plan via `synapse-editor
+     rewrite-backlinks`, verifies all hashes and counts, and then issues one
+     all-or-nothing `--write`.
+   * **Index Refresh:** Refreshes `synapse-knowledge index` and opens the
+     renamed note.
+
+WARNING: Namespace rename and backlink rewrite are two separate transactions.
+If a backlink source is modified externally between Transaction 1 and
+Transaction 2, the note remains renamed while **zero** backlink files are
+altered. Uncertain post-write outcomes are never retried automatically; inspect
+the reconciled vault after the index refreshes.
+
+// TODO: capture screenshot of Rename note and rewrite backlinks dialog and completed status bar receipt
+
+=== Importing Local Attachments
+
+Attachment import copies a local binary or media file into the vault through
+`synapse-editor` without fetching remote URLs or editing any Markdown note:
+
+1. Ensure the current note has no unsaved edits or conflicts.
+2. Click **Import attachment** on the toolbar and choose a local regular
+   non-symlink file (maximum **64 MiB**).
+3. Enter a safe, non-hidden, **non-`.md`** vault-relative destination path. The
+   parent directory inside the vault must already exist.
+4. Choose a collision policy for when the destination already exists:
+   * **Fail without changing it** (`fail`) — aborts cleanly without touching
+     the existing file.
+   * **Reuse only if the bytes are identical** (`deduplicate`) — succeeds
+     without writing if the existing file has the exact same SHA-256.
+5. The GUI stages a private bounded copy, validates a dry-run receipt, and
+   performs one atomic write through `synapse-editor` (mode `0600`). Afterward,
+   insert any Markdown reference to the attachment manually if desired.
+
+// TODO: capture screenshot of Import attachment destination and collision policy dialogs
+
+=== Opening the Interactive Local Graph
+
+1. Ensure the current note is saved (clean) and non-conflicted.
+2. Click **Open local graph** on the toolbar.
+3. `synapse-knowledge graph` builds a bounded depth-2 graph centered on the
+   current note, writes it to a private temporary packet, and launches
+   `synapse-chart view` in an interactive window. The temporary packet is
+   removed immediately after handoff.
+
+// TODO: capture screenshot of Open local graph handoff with Synapse Chart displaying a depth-2 vault graph
+
+=== Language Selection and Right-to-Left (RTL) Support
+
+* Use the **Language** dropdown on the toolbar (or `--locale <id>` at launch)
+  to switch among all **64** pinned release locales at runtime.
+* In `0.1.0-alpha.6`, `en_US` is complete (**89** UI strings); the other 63
+  pinned locales are structurally bundled development fallbacks that display
+  `en_US` prose pending human review.
+* Selecting an RTL locale (such as `ar`) automatically mirrors the widget
+  layout direction to right-to-left while preserving native Qt bidirectional
+  text handling in the editor and preview.
+
+// TODO: capture screenshot of the window running under Arabic (ar) locale demonstrating RTL mirrored layout
+
+== Keyboard Shortcuts
+
+[cols="2,3,4",options="header"]
+|===
+|Shortcut |Action |Preconditions
+
+|`Ctrl+N`
+|New note
+|Vault loaded, clean (no unsaved edits), non-conflicted, not busy/searching.
+
+|`F2`
+|Rename note (namespace-only)
+|Note open, clean, non-conflicted, not busy/searching.
+
+|`Ctrl+S`
+|Save atomically
+|Note open, dirty (or pending typed edit), non-conflicted.
+
+|`Ctrl+Z`
+|Undo (Editor-backed)
+|No pending un-staged typing, non-conflicted, `undoDepth > 0`.
+
+|`Ctrl+Shift+Z`
+|Redo (Editor-backed)
+|No pending un-staged typing, non-conflicted, `redoDepth > 0`.
+
+|`F5`
+|Reload vault and current note
+|Note open, not busy (prompts if unsaved changes exist).
+|===
+
+== Troubleshooting
+
+[cols="3,5",options="header"]
+|===
+|Symptom / Banner / Status |Cause & Recommended Action
+
+|`synapse-knowledge-gui: authoritative providers are unavailable` (exit code `2`)
+|One or more of `synapse-knowledge`, `synapse-editor`, `synapse-doc`, or
+`synapse-chart` was not found next to the binary or in `/usr/bin`. Install the
+missing provider executable and relaunch.
+
+|`The source changed outside this editor. Save is blocked until you reload.` (Conflict banner)
+|The background `synapse-editor watch` check detected an external modification,
+a save returned conflict (`exit 3`), or a post-write receipt was invalid.
+Editing and saving stay locked to prevent overwriting external work. Copy any
+needed unsaved text elsewhere if desired, then click **Reload** (`F5`).
+
+|`The note inventory is stale. Reload the vault.`
+|The note's SHA-256 or byte length on disk no longer matches the cached
+`synapse-knowledge` inventory. Click **Reload** (`F5`) to rebuild the note
+list.
+
+|`Synapse Doc could not render this source safely.`
+|`synapse-doc` rejected or could not safely project the current source. Source
+editing in the **Markdown source** tab remains available and lossless.
+
+|`...outcome is uncertain; it was not retried.` (Create / Rename / Backlinks / Attachment)
+|The provider timed out, crashed, or returned a malformed receipt after a write
+was dispatched. By design, the GUI **never** retries an ambiguous write. Wait
+for the automatic read-only reconciliation (or press `F5` to reload) and verify
+the actual vault state before taking another action.
+
+|`The edit exceeds a safety bound or splits source encoding.`
+|The edit exceeds the 16 MiB note limit, the 4,096-operation / 8 MiB unsaved
+plan cap, or contains invalid characters (such as NUL bytes). Save the note to
+reset the operation history, or reduce the note size.
+|===

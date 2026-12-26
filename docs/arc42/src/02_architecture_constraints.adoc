@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+[[section-architecture-constraints]]
+== Architecture Constraints
+
+=== Technical Constraints
+
+[cols="2,5",options="header"]
+|===
+|Constraint |Background
+
+|C++17 & Qt 6 Widgets Only
+|Implemented in standard C++17 against `Qt6Core`, `Qt6Gui`, and `Qt6Widgets`
+(`Qt6Test` for tests only) built via `Makefile`, `moc`, `rcc`, and `lrelease6`.
+There is **zero QML** in `0.1.0-alpha.6`.
+
+|No Private Provider ABI Linking
+|The GUI communicates with `synapse-knowledge`, `synapse-doc`,
+`synapse-editor`, and `synapse-chart` exclusively via direct-argv `QProcess`
+and exact-major JSON contracts (`v1`). No Markdown parser, SQLite library, or
+graph layout engine may be linked or duplicated.
+
+|Hardened `x86-64` Baseline Build
+|`Makefile` enforces `-O2 -g -std=c++17 -Wall -Wextra -Wpedantic -Werror`,
+`-march=x86-64 -mtune=generic`, `-D_FORTIFY_SOURCE=3`,
+`-fstack-protector-strong`, `-fPIC`, and `-Wl,-z,relro,-z,now -pie`.
+
+|Deterministic Reproducible Artifacts
+|Builds apply `-ffile-prefix-map`, `-fdebug-prefix-map`, and
+`-fmacro-prefix-map` for both `BUILD_DIR` and `CURDIR`, and pass
+`SOURCE_DATE_EPOCH` to `rcc` so embedded QRC payloads are deterministic.
+
+|Unprivileged Execution & Private Staging
+|The GUI runs unprivileged with zero network access and never writes directly
+into the vault directory. Staging occurs only inside owner-only `0700`
+`QTemporaryDir` directories (`planDirectory_`, `derivedDirectory_`) using
+`0600` files removed after use.
+
+|Deterministic Provider Locale
+|The GUI forces `LC_ALL=C.UTF-8` and `LANG=C.UTF-8` before `QApplication`
+initialization (for deterministic CLI `--help`/`--version`) and inside every
+child `QProcess` environment so provider JSON and errors are locale-neutral.
+|===
+
+=== Organizational & Licensing Constraints
+
+[cols="2,5",options="header"]
+|===
+|Constraint |Background
+
+|MIT First-Party Licensing & SPDX
+|All first-party C++ sources, Python tooling, build definitions, and
+documentation are licensed under the MIT License (`LICENSE`) with
+`SPDX-License-Identifier: MIT` headers.
+
+|Separate Packaging & OS Composition Gates
+|Packaging belongs solely in `synapse-pkgbuilds/synapse-knowledge-gui`. No
+`PKGBUILD` or Synapse OS image composition is permitted in this repository
+before separate acceptance gates.
+
+|Git Flow Branching
+|Feature work branches from and returns to `develop` (`feature/*`); `main`
+holds accepted release history only.
+
+|64-Locale Pinned Release Inventory
+|Per workspace localization policy, the GUI must package all 64 pinned CachyOS
+release locales (`gui/i18n/locales.txt`) with complete `en_US` fallback and
+honestly marked unfinished development catalogs until human review.
+
+|Public Documentation Independence
+|Public product documentation describes Synapse Knowledge GUI strictly on its
+own terms without naming or comparing against proprietary note-taking products.
+|===

@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+[[section-system-scope-and-context]]
+== System Scope and Context
+
+=== Business Context
+
+`Synapse Knowledge GUI` sits between a desktop **Knowledge Author** and four
+autonomous Synapse CLI authorities that own all operations against the user's
+local Markdown vault and disposable index cache.
+
+.C4 Level 1 — System Context of Synapse Knowledge GUI and its four CLI authorities
+image::../../c4/images/01-system-context.svg[C4 System Context diagram showing Knowledge Author interacting with Synapse Knowledge GUI which delegates to synapse-knowledge, synapse-doc, synapse-editor, and synapse-chart over direct-argv JSON v1,width=760]
+
+The GUI's responsibility boundary ends at:
+
+* presenting validated vault notes, ranked search snippets, backlinks, editable
+  source text, and native `QTextDocument` previews;
+* translating user intent (edits, creation, rename, backlink rewrite,
+  attachment import, graph open) into bounded, validated provider invocations;
+* enforcing safety latches (external conflict blocking, unsaved discard
+  prompts, non-retrying post-write reconciliation) and localized LTR/RTL UI.
+
+All parsing, indexing, SQLite FTS5 searching, Markdown link semantics, atomic
+file publication, rollback, and interactive graph rendering belong to the
+external providers.
+
+=== Technical Context
+
+Every external partner is invoked directly via `QProcess` argument arrays (no
+shell) in a dedicated POSIX session (`setsid()`) under `LC_ALL=C.UTF-8` and
+`LANG=C.UTF-8`. Detailed JSON field rules live in
+link:../../json-contracts.md[Appendix B — Process Contracts].
+
+[cols="2,3,3,2",options="header"]
+|===
+|Partner |Inputs from GUI |Outputs to GUI |Protocol & Bounds
+
+|`synapse-knowledge`
+|`notes`, `search <query> --limit 50`, `backlinks <id>`, `graph --scope <id> --depth 2`, `index` (all with `--allow-invalid --format json`)
+|`notes/v1`, `search/v1`, `backlinks/v1`, `graph/v1`, `index/v1`
+|Direct-argv JSON; stdout ≤ 70 MiB (search ≤ 2 MiB, index ≤ 1 MiB); timeout 120 s.
+
+|`synapse-doc`
+|`present <private-snapshot> --input markdown --format json`; `rewrite-links <note-path> --plan <doc-plan> --format json`
+|`presentation/v1`, `link-rewrite/v1`
+|Direct-argv JSON + private `0600` temp files; stdout ≤ 40 MiB (present) / 70 MiB (rewrite); timeout 30 s.
+
+|`synapse-editor`
+|`inspect`, `apply --plan [--write]`, `watch --base-sha256 --timeout-ms 1000`, `create --content-file --write`, `rename --base-sha256 --write`, `rewrite-backlinks --plan [--write]`, `import-attachment --source-file --source-sha256 --collision [--write]`
+|`document/v1`, `result/v1`, `watch/v1`, `create/v1`, `rename/v1`, `backlink-rewrite/v1`, `attachment-import/v1` (exit code `3` = typed conflict)
+|Direct-argv JSON + private `0600` staging; stdout ≤ 70 MiB (receipts ≤ 64 KiB, watch ≤ 16 KiB); timeouts 3 s (watch), 15 s (inspect/preview), 30 s (save/create/rename/import/backlink-preview), 120 s (backlink-write).
+
+|`synapse-chart`
+|`view <private-graph-json> --format json`
+|`synapse.chart.view/v1` (`kind=knowledge-graph`, `view=global`, `opened=true`)
+|Direct-argv JSON + private `0600` graph packet (≤ 32 MiB); stdout ≤ 1 MiB; timeout 30 s.
+
+|Local Filesystem (Staging & Attachment Source)
+|Private `0700` `QTemporaryDir` files (`planDirectory_`, `derivedDirectory_`, mode `0600`); read-only copy of explicitly chosen local regular file (≤ 64 MiB) for attachment import
+|Verified SHA-256 and exact byte count of local attachment copy; absolute non-symlink vault path check
+|Direct POSIX/Qt file I/O limited strictly to private temp dirs and read-only attachment staging; zero direct vault writes.
+
+|Desktop Session / QPA
+|Qt 6 Widgets window (`org.synapse.Knowledge`), keyboard shortcuts, accessible widget names, RTL layout mirroring
+|User input, desktop locale (`LC_ALL`/`LC_MESSAGES`/`LANG`), display surface (Wayland/X11/offscreen)
+|Qt 6 Core/Gui/Widgets; CLI `--help`/`--version` always `C.UTF-8`.
+|===

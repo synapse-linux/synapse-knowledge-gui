@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+[[section-solution-strategy]]
+== Solution Strategy
+
+Synapse Knowledge GUI achieves its quality goals from
+<<section-introduction-and-goals>> through four mutually reinforcing design
+strategies, each backed by a single-source ADR indexed in
+<<section-design-decisions>>.
+
+[cols="2,3,2,2",options="header"]
+|===
+|Architectural Strategy |Summary |Quality Goals Addressed |ADR
+
+|Thin Unprivileged Presentation Process
+|Isolate the GUI as a standalone C++17 Qt 6 Widgets client with no parser,
+SQLite library, graph engine, or vault-write code. Communicate strictly over
+direct-argv `QProcess` (`setsid()`, `C.UTF-8`, bounded stdout/stderr, timeouts,
+whole-group `SIGKILL`) and fail-closed exact-major JSON parsers.
+|Security & Fail-Closed Containment; Backend Autonomy & Removability
+|link:../../adr/0001-unprivileged-qt6-presentation-client.md[ADR-0001]
+
+|Dual-Buffer UTF-16 ↔ UTF-8 Source Projection
+|Hold authoritative Editor UTF-8 bytes (`baseRaw_`, `currentRaw_`) separately
+from Qt's UTF-16 widget text (`displayText_`). Map scalar boundaries explicitly
+in `source_projection.cpp` so edits emit minimal byte-range `replace` plans
+preserving BOMs, CRLF/LF endings, and unedited bytes.
+|Data Integrity & Losslessness
+|link:../../adr/0002-exact-utf16-utf8-source-projection.md[ADR-0002]
+
+|Two-Phase Dry-Run & Non-Retrying CAS Transactions
+|Separate namespace rename (`F2`) from backlink rewriting. Pre-validate every
+backlink via `synapse-editor inspect` + `synapse-doc rewrite-links`, execute
+rename (TX 1), dry-run and verify the canonical `backlink-rewrite-plan/v1`
+before one `--write` (TX 2), and never retry conflicts or ambiguous receipts.
+Apply the same dry-run-then-single-write and non-retrying reconciliation discipline to
+attachment imports and note creation.
+|Data Integrity & Losslessness; Security & Fail-Closed Containment
+|link:../../adr/0003-two-phase-cas-backlink-rewrite.md[ADR-0003]
+
+|Self-Contained 64-Locale QRC Pipeline & Hardened Build
+|Compile `en_US` strictly (`-fail-on-unfinished`) and deterministically
+generate 63 unfinished fallback `.ts`/`.qm` catalogs into an embedded QRC
+bundle (`SOURCE_DATE_EPOCH`). Validate 1-to-1 ID and placeholder parity via
+`tools/check-i18n.py`, mirror layout for RTL locales, and compile with strict
+warnings, hardening flags, and reproducible prefix maps.
+|Deterministic Localization & Accessibility; Verifiable, Hardened Reproducibility
+|link:../../adr/0004-64-locale-qrc-catalog-pipeline.md[ADR-0004]
+|===

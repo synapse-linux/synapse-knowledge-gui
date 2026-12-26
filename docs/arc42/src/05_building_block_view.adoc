@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT
+[[section-building-block-view]]
+== Building Block View
+
+=== Level 1 — Whitebox Overall System
+
+The `synapse-knowledge-gui` binary is composed of eight focused C++17 modules
+under `gui/` plus the embedded `:/i18n` Qt Resource Collection compiled at build
+time.
+
+.C4 Level 2/3 — Internal Building Blocks of synapse-knowledge-gui
+image::../../c4/images/02-containers-components.svg[C4 Component diagram of synapse-knowledge-gui showing Host Bootstrap, KnowledgeWindow, LocalizationManager, DocPreview Renderer, Presentation Models, SourceProjection, KnowledgeSession, and Bounded Process Runner communicating with the four external CLI authorities,width=760]
+
+[cols="2,2,4,2",options="header"]
+|===
+|Building Block |Source Files |Responsibility |Primary Interfaces
+
+|Host Bootstrap
+|`gui/main.cpp`
+|Captures desktop locale, forces `C.UTF-8` for deterministic `--help`/`--version`,
+validates `--vault` (absolute path) and provider executables (sibling → `/usr/bin`,
+plus dev/test `--*-provider` overrides), sets `SYNAPSE_KNOWLEDGE_DOC`, wires
+optional bounded test harness (`--test-ready-timeout`, `--test-search`,
+`--test-screenshot`), and launches `KnowledgeWindow` and `KnowledgeSession`.
+|CLI `QCommandLineParser`; Qt exit codes (`0`, `2`, `4`, `5`, `6`).
+
+|`KnowledgeWindow`
+|`gui/window.h`, `gui/window.cpp`
+|Qt 6 Widgets main window (`1180×760`, min `760×480`): non-movable toolbar
+(`Ctrl+N`, `F2`, Rename+Backlinks, Import Attachment, `Ctrl+S`, `Ctrl+Z`,
+`Ctrl+Shift+Z`, `F5`, Open Local Graph, Language `QComboBox`), left sidebar
+(`NoteFilterProxy` / `SearchResultModel`, 300 ms search debounce), right pane
+(title header, conflict/invalid banners, `QPlainTextEdit` source with 90 ms
+debounce & native undo disabled, read-only `QTextBrowser` preview with
+links disabled, backlinks `QListView`), discard/input dialogs, accessible names,
+and RTL `layoutDirection`.
+|Signals/slots with `KnowledgeSession`, `LocalizationManager`, and `renderDocumentPreview()`.
+
+|`KnowledgeSession`
+|`gui/session.h`, `gui/session.cpp`
+|Central asynchronous state machine and trust boundary. Owns authoritative
+buffer state (`baseRaw_`, `currentRaw_`, `baseSha256_`, `operations_`),
+revision counters to drop stale responses, strict exact-key/exact-major JSON
+parsers, conflict latch (`conflicted_`), and two private `0700`
+`QTemporaryDir` containers (`planDirectory_`, `derivedDirectory_`).
+|Public commands (`openVault`, `openNote`, `stageDisplayText`, `undo`, `redo`,
+`save`, `createNote`, `renameNote`, `renameNoteAndBacklinks`,
+`importAttachment`, `searchVault`, `openGraph`, `reload`) and Qt signals.
+
+|Presentation Models
+|`gui/models.h`, `gui/models.cpp`
+|Three read-only `QAbstractListModel` implementations (`NoteModel`,
+`SearchResultModel`, `BacklinkModel`) exposing validated plain-text display
+roles and typed metadata roles; never execute formatting or rich text.
+|Qt Model/View (`QListView`, `QSortFilterProxyModel`).
+
+|`SourceProjection`
+|`gui/source_projection.h`, `gui/source_projection.cpp`
+|Pure functions (`validEditorText`, `normalizeEditorDisplay`,
+`projectEditorSource`, `buildEditorReplacement`) mapping raw UTF-8 bytes to
+UTF-16 display text with exact byte boundaries, preserving leading UTF-8 BOM
+and dominant `\r\n` vs `\n` endings.
+|Called by `KnowledgeSession` on document load, edit staging, and plan result
+application.
+
+|`DocPreview` Renderer
+|`gui/doc_preview.h`, `gui/doc_preview.cpp`
+|Translates validated `DocumentPreview` structs (`heading`, `paragraph`,
+`list-item`, `code`, `quote`, `image`, `admonition`, `rule`, `warning` blocks
+and typed inline runs) into native `QTextDocument` blocks/formats without
+HTML, active anchors, or remote media loading.
+|`renderDocumentPreview(const DocumentPreview &, QTextDocument *)`.
+
+|`LocalizationManager`
+|`gui/localization.h`, `gui/localization.cpp`, `gui/i18n/*`
+|Loads `:/i18n/locales.txt` (64 unique IDs including `en_US`), always installs
+`synapse-knowledge_en_US.qm` as fallback translator, optionally layers a
+selected pinned locale `.qm`, resolves strings via `qtTrId()`, and notifies
+`KnowledgeWindow` on locale change.
+|`initialize()`, `setLocale()`, `text(id)`, `localeChanged()`.
+
+|Bounded Process Runner (`JsonCommand`)
+|`gui/json_command.h`, `gui/json_command.cpp`
+|Executes one direct-argv `QProcess` per call in a new POSIX session
+(`setsid()`) under `LC_ALL=C.UTF-8` / `LANG=C.UTF-8`, enforces per-call stdout
+limit, caps stderr at 16 KiB, enforces wall-clock timeout, parses root JSON
+objects, and terminates the entire process group via `kill(-pgid, SIGKILL)`.
+|`runBoundedJsonCommand(owner, program, args, outputLimit, timeoutMs, cb)`.
+|===
+
+=== Level 2 — `KnowledgeSession` Functional Sub-Domains
+
+Although `KnowledgeSession` is intentionally kept in a single translation unit
+(`gui/session.cpp`, ~2,670 lines) to share validation helpers and revision
+guards, its responsibilities partition cleanly into five cohesive sub-domains:
+
+1. **Vault Inventory, Backlinks & Private Search** (`openVault`, `loadNotes`,
+   `parseNotes`, `loadBacklinks`, `parseBacklinks`, `searchVault`,
+   `runPendingSearch`, `parseSearch`, `refreshIndexAfterMutation`) — enforces
+   vault SHA-256 consistency, note identity cross-checks, and snippet UTF-8
+   boundaries.
+2. **Lossless Document Editing & Conflict Watch** (`loadDocument`,
+   `parseDocument`, `stageDisplayText`, `appendReplaceForDisplay`,
+   `appendHistoryOperation`, `runPlan`, `parseResult`, `startWatcher`,
+   `parseWatch`) — maintains `synapse.editor.plan/v1` (≤ 4,096 ops, ≤ 8 MiB)
+   and polls `synapse-editor watch` every 1,000 ms to latch external edits.
+3. **Note Creation, Namespace Rename & Two-Phase Backlink Rewrite**
+   (`createNote`, `parseCreate`, `renameNote`, `beginRename`, `parseRename`,
+   `renameNoteAndBacklinks`, `prepareNextBacklinkFile`, `writeDocRewritePlan`,
+   `parseDocRewrite`, `writeBacklinkTransactionPlan`,
+   `runBacklinkTransactionPreview`, `parseBacklinkRewrite`, `backlinkTarget`) —
+   keeps `BacklinkRewriteState` explicit and non-retrying.
+4. **Bounded Local Attachment Import** (`importAttachment`,
+   `prepareAttachmentSource`, `parseAttachment`, `reconcileAttachment`) —
+   stages local regular non-symlink files (≤ 64 MiB) into `planDirectory_`
+   with streaming SHA-256, dry-runs before one `--write`, and reconciles
+   ambiguous writes read-only via dry-run `deduplicate`.
+5. **Semantic Preview & Local Graph Delegation** (`requestPreview`,
+   `runPendingPreview`, `parsePreview`, `openGraph`, `parseGraph`,
+   `parseChartView`, `writeDerivedFile`) — writes ephemeral `0600` files in
+   `derivedDirectory_` and unlinks them immediately upon completion.

@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" role="img" aria-labelledby="title desc">
+  <title id="title">C4 Level 2/3 — Container and Component View: Synapse Knowledge GUI</title>
+  <desc id="desc">Internal building blocks of the synapse-knowledge-gui binary showing Host Bootstrap, KnowledgeWindow, LocalizationManager, DocPreview, Qt Models, SourceProjection, KnowledgeSession, and Bounded JsonCommand communicating with the four external CLI authorities.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .header-bg { fill: #0f172a; }
+      .header-title { font: 700 16px "DejaVu Sans", Arial, sans-serif; fill: #f8fafc; }
+      .header-sub { font: 400 11px "DejaVu Sans", Arial, sans-serif; fill: #94a3b8; }
+      .boundary { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.8; stroke-dasharray: 6 4; rx: 10; }
+      .boundary-lbl { font: 700 12px "DejaVu Sans", Arial, sans-serif; fill: #1e3a8a; }
+      .comp-ui { fill: #1d4ed8; stroke: #1e3a8a; stroke-width: 1.5; rx: 7; }
+      .comp-core { fill: #2563eb; stroke: #1e40af; stroke-width: 1.5; rx: 7; }
+      .comp-util { fill: #0284c7; stroke: #0369a1; stroke-width: 1.5; rx: 7; }
+      .box-ext { fill: #334155; stroke: #1e293b; stroke-width: 1.5; rx: 7; }
+      .t-title { font: 700 12px "DejaVu Sans", Arial, sans-serif; fill: #ffffff; text-anchor: middle; }
+      .t-tag { font: 600 9.5px "DejaVu Sans", Arial, sans-serif; fill: #dbeafe; text-anchor: middle; }
+      .t-body { font: 400 10px "DejaVu Sans", Arial, sans-serif; fill: #f1f5f9; text-anchor: middle; }
+      .edge { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .edge-lbl { font: 600 9.5px "DejaVu Sans", Arial, sans-serif; fill: #334155; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="960" height="600"/>
+  <rect class="header-bg" width="960" height="52"/>
+  <text x="20" y="24" class="header-title">C4 Level 2/3 — Building Blocks: synapse-knowledge-gui</text>
+  <text x="20" y="42" class="header-sub">Single unprivileged C++17 / Qt 6 Widgets executable · 8 source modules under gui/ + embedded QRC 64-locale bundle</text>
+
+  <!-- Container Boundary -->
+  <rect x="20" y="66" width="920" height="414" class="boundary"/>
+  <text x="34" y="88" class="boundary-lbl">Container: synapse-knowledge-gui [C++17 / Qt 6 Core, Gui, Widgets]</text>
+
+  <!-- Row 1: Bootstrap, Window, Localization -->
+  <rect x="40" y="104" width="210" height="84" class="comp-util"/>
+  <text x="145" y="125" class="t-title">Host Bootstrap</text>
+  <text x="145" y="139" class="t-tag">[gui/main.cpp]</text>
+  <text x="145" y="156" class="t-body">CLI flags, sibling / /usr/bin</text>
+  <text x="145" y="170" class="t-body">provider validation, C.UTF-8 CLI</text>
+
+  <rect x="295" y="104" width="330" height="84" class="comp-ui"/>
+  <text x="460" y="125" class="t-title">KnowledgeWindow</text>
+  <text x="460" y="139" class="t-tag">[gui/window.h, window.cpp · Qt 6 Widgets]</text>
+  <text x="460" y="156" class="t-body">Toolbar, NoteFilterProxy, search (300 ms), edit (90 ms),</text>
+  <text x="460" y="170" class="t-body">Source &amp; Preview tabs, backlinks, dialogs, RTL layout</text>
+
+  <rect x="670" y="104" width="250" height="84" class="comp-util"/>
+  <text x="795" y="125" class="t-title">LocalizationManager</text>
+  <text x="795" y="139" class="t-tag">[gui/localization.cpp + QRC :/i18n]</text>
+  <text x="795" y="156" class="t-body">64 pinned .qm catalogs, 89 stable IDs,</text>
+  <text x="795" y="170" class="t-body">en_US fallback &amp; RTL locale metadata</text>
+
+  <!-- Row 2: Models, Session, DocPreview, SourceProjection -->
+  <rect x="40" y="226" width="210" height="96" class="comp-util"/>
+  <text x="145" y="248" class="t-title">Presentation Models</text>
+  <text x="145" y="262" class="t-tag">[gui/models.cpp · QAbstractListModel]</text>
+  <text x="145" y="279" class="t-body">NoteModel, SearchResultModel,</text>
+  <text x="145" y="293" class="t-body">BacklinkModel (plain text only;</text>
+  <text x="145" y="307" class="t-body">opaque vault-relative IDs)</text>
+
+  <rect x="295" y="220" width="330" height="112" class="comp-core"/>
+  <text x="460" y="242" class="t-title">KnowledgeSession</text>
+  <text x="460" y="256" class="t-tag">[gui/session.h, session.cpp]</text>
+  <text x="460" y="274" class="t-body">State machine, exact-key / exact-major JSON</text>
+  <text x="460" y="288" class="t-body">validation, CAS &amp; conflict latch, two-phase backlink</text>
+  <text x="460" y="302" class="t-body">rewrite, attachment staging, watch loop &amp; private</text>
+  <text x="460" y="316" class="t-body">0700 QTemporaryDir (planDirectory_ / derivedDirectory_)</text>
+
+  <rect x="670" y="216" width="250" height="62" class="comp-util"/>
+  <text x="795" y="236" class="t-title">DocPreview Renderer</text>
+  <text x="795" y="250" class="t-tag">[gui/doc_preview.cpp · QTextDocument]</text>
+  <text x="795" y="266" class="t-body">Native formatting; zero HTML/JS/media</text>
+
+  <rect x="670" y="290" width="250" height="62" class="comp-util"/>
+  <text x="795" y="310" class="t-title">SourceProjection</text>
+  <text x="795" y="324" class="t-tag">[gui/source_projection.cpp]</text>
+  <text x="795" y="340" class="t-body">UTF-16 ↔ UTF-8 byte ranges, BOM/CRLF</text>
+
+  <!-- Row 3: Bounded Process Runner -->
+  <rect x="210" y="376" width="500" height="84" class="comp-core"/>
+  <text x="460" y="398" class="t-title">Bounded Process Runner (JsonCommand)</text>
+  <text x="460" y="412" class="t-tag">[gui/json_command.h, json_command.cpp · QProcess + POSIX setsid]</text>
+  <text x="460" y="429" class="t-body">Direct argument arrays · LC_ALL=C.UTF-8 · Bounded stdout &amp; 16 KiB stderr</text>
+  <text x="460" y="443" class="t-body">Per-call timeouts · Whole-process-group kill(-pgid, SIGKILL) on exit/timeout/destroy</text>
+
+  <!-- Internal Edges -->
+  <line x1="250" y1="146" x2="291" y2="146" class="edge"/>
+  <path d="M 145 188 L 145 204 L 350 204 L 350 216" class="edge"/>
+  <line x1="625" y1="146" x2="666" y2="146" class="edge"/>
+  <line x1="460" y1="188" x2="460" y2="216" class="edge"/>
+  <line x1="295" y1="274" x2="254" y2="274" class="edge"/>
+  <path d="M 295 162 L 268 162 L 268 248 L 254 248" class="edge"/>
+  <path d="M 625 168 L 646 168 L 646 247 L 666 247" class="edge"/>
+  <line x1="625" y1="320" x2="666" y2="320" class="edge"/>
+  <line x1="460" y1="332" x2="460" y2="372" class="edge"/>
+
+  <!-- External Providers Row -->
+  <rect x="40" y="512" width="204" height="68" class="box-ext"/>
+  <text x="142" y="534" class="t-title">synapse-knowledge</text>
+  <text x="142" y="550" class="t-body">notes/v1, search/v1, index/v1,</text>
+  <text x="142" y="564" class="t-body">backlinks/v1, graph/v1</text>
+
+  <rect x="266" y="512" width="204" height="68" class="box-ext"/>
+  <text x="368" y="534" class="t-title">synapse-doc</text>
+  <text x="368" y="550" class="t-body">presentation/v1,</text>
+  <text x="368" y="564" class="t-body">link-rewrite-plan/v1, link-rewrite/v1</text>
+
+  <rect x="492" y="512" width="212" height="68" class="box-ext"/>
+  <text x="598" y="534" class="t-title">synapse-editor</text>
+  <text x="598" y="550" class="t-body">document/v1, plan/result/v1, watch/v1,</text>
+  <text x="598" y="564" class="t-body">create, rename, backlink, attachment</text>
+
+  <rect x="726" y="512" width="194" height="68" class="box-ext"/>
+  <text x="823" y="534" class="t-title">synapse-chart</text>
+  <text x="823" y="550" class="t-body">view/v1</text>
+  <text x="823" y="564" class="t-body">(depth-2 knowledge-graph)</text>
+
+  <!-- Runner -> External Providers -->
+  <path d="M 300 460 L 300 486 L 142 486 L 142 508" class="edge"/>
+  <path d="M 405 460 L 405 492 L 368 492 L 368 508" class="edge"/>
+  <path d="M 520 460 L 520 492 L 598 492 L 598 508" class="edge"/>
+  <path d="M 620 460 L 620 486 L 823 486 L 823 508" class="edge"/>
+</svg>

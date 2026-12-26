@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+[[section-design-decisions]]
+== Architecture Decisions
+
+Each significant architectural decision is recorded in a single file under
+`docs/adr/`. Decision rationales and consequences are maintained there rather
+than duplicated across arc42 chapters.
+
+[cols="1,5,2,2",options="header"]
+|===
+|ADR |Title |Status |Date / Supersedes
+
+|link:../../adr/0001-unprivileged-qt6-presentation-client.md[0001]
+|Standalone Unprivileged Qt 6 Widgets Client Without Parser, SQLite, or Write Authority
+|Accepted
+|2026-08-29
+
+|link:../../adr/0002-exact-utf16-utf8-source-projection.md[0002]
+|Exact UTF-16 ↔ UTF-8 Source Byte-Range Projection for Lossless Editing
+|Accepted
+|2026-08-29
+
+|link:../../adr/0003-two-phase-cas-backlink-rewrite.md[0003]
+|Two-Phase Dry-Run Preview and Non-Retrying CAS Backlink Rewrite
+|Accepted
+|2026-08-30
+
+|link:../../adr/0004-64-locale-qrc-catalog-pipeline.md[0004]
+|64-Locale Embedded QRC Catalog Pipeline with Authoritative `en_US` Source
+|Accepted
+|2026-08-29
+|===

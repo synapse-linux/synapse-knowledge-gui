@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+[[section-risks-and-technical-debt]]
+== Risks and Technical Debt
+
+[cols="1,3,1,1,1,4,2",options="header"]
+|===
+|# |Item |Type |Impact |Likelihood / Priority |Mitigation |Reference
+
+|1
+|Qt 6 Widgets implementation vs future Synapse workspace QML graphical plugin contract (`AGENTS.md` workspace policy)
+|Debt
+|Medium
+|Medium
+|Keep presentation (`KnowledgeWindow`, `DocPreview`) cleanly separated from `KnowledgeSession` and `NoteModel`/`SearchResultModel`/`BacklinkModel` (which already expose QML-friendly `roleNames()`). Treat future QML plugin migration as an isolated, authorized phase rather than rewriting backends.
+|link:../../adr/0001-unprivileged-qt6-presentation-client.md[ADR-0001]
+
+|2
+|63 of 64 pinned locale catalogs are deterministically generated `unfinished` `en_US` fallbacks (`0.1.0-alpha.6`)
+|Debt / Risk
+|Medium
+|High
+|Mark development status explicitly in `README.md` and `docs/localization.md`; gate all builds on `tools/check-i18n.py` and `lrelease6 -fail-on-unfinished` for `en_US`; require human-reviewed translations, accelerator checks, and LTR/RTL visual review before claiming localized GA.
+|link:../../adr/0004-64-locale-qrc-catalog-pipeline.md[ADR-0004], link:../../localization.md[localization.md]
+
+|3
+|Subprocess spawn and JSON serialization latency across four external CLI executables during rapid typing, search, or large backlink rewrites
+|Risk
+|Medium
+|Medium
+|Coalesce edits (90 ms debounce) and searches (300 ms debounce + single in-flight pending slot); coalesce preview snapshots via `previewRevision_`/`previewPending_`; enforce bounded caps (4,096 ops, 50 search results, 1,024 backlink files) and wall-clock timeouts. Profile large vaults prior to beta release.
+|<<section-runtime-view>>, <<section-concepts>>
+
+|4
+|Automated qualification currently runs only under `QT_QPA_PLATFORM=offscreen`, not on a live Wayland/X11 compositor
+|Risk
+|Medium
+|Medium
+|State offscreen qualification scope honestly; schedule manual/physical acceptance on target Wayland compositors covering HiDPI scaling, font fallback, keyboard focus traversal, RTL mirroring (`ar`), and `synapse-chart` window handoff before OS composition.
+|<<section-deployment-view>>
+
+|5
+|Two-phase Rename and Rewrite Backlinks splits namespace rename (TX 1) and multi-file backlink update (TX 2), allowing partial completion if an external edit races between TX 1 and TX 2
+|Risk
+|Medium
+|Low
+|Pre-validate all backlink files and Doc ranges before TX 1 so predictable failures abort with zero vault changes; execute TX 2 as an all-or-nothing CAS write inside `synapse-editor`; surface explicit status (`backlink-conflict` / `backlink-uncertain`), never retry blindly, and reconcile via `synapse-knowledge index`.
+|link:../../adr/0003-two-phase-cas-backlink-rewrite.md[ADR-0003]
+
+|6
+|Legacy `docs/localization.md` still reports 77 translation IDs (from `0.1.0-alpha.5`), whereas commit `7a29f53` (`0.1.0-alpha.6`) has 89 verified IDs after adding backlink-rewrite messages
+|Debt
+|Low
+|Low
+|Document the verified `89` IDs (checked by `python3 -B tools/check-i18n.py`) throughout arc42; align `docs/localization.md` in a subsequent cleanup commit once packaging/doc review agrees.
+|link:../../localization.md[localization.md]
+|===
