@@ -131,6 +131,8 @@ install: all
 	install -D -m 0755 "$(TARGET)" "$(DESTDIR)$(BINDIR)/synapse-knowledge-gui"
 	install -D -m 0644 data/org.synapse.Knowledge.desktop \
 		"$(DESTDIR)$(DATADIR)/applications/org.synapse.Knowledge.desktop"
+	install -D -m 0644 gui/plugin.json \
+		"$(DESTDIR)$(DATADIR)/synapse/plugins/synapse-knowledge-gui/plugin.json"
 	for catalog in $(QM); do \
 		install -D -m 0644 "$$catalog" \
 			"$(DESTDIR)$(DATADIR)/synapse-knowledge-gui/i18n/$${catalog##*/}"; \
