@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT
+[[section-introduction-and-goals]]
+== Introduction and Goals
+
+=== Requirements Overview
+
+**Synapse Knowledge GUI** (`synapse-knowledge-gui`, version `0.1.0-alpha.6`,
+baseline commit `7a29f53`) is an optional, unprivileged C++17 **Qt 6 Widgets**
+desktop presentation client for local Markdown knowledge vaults. It is strictly
+a presentation orchestrator — not a Markdown parser, SQLite index reader, graph
+layout engine, QML host, or direct file-publication authority.
+
+The client delegates all vault authority to four independent CLI executables
+through bounded direct-argv `QProcess` invocations and exact-major JSON
+contracts:
+
+* `synapse-knowledge` — vault inventory, private contentless full-text search,
+  note metadata, backlinks, local graph extraction, and disposable index refresh.
+* `synapse-doc` — Markdown semantic presentation and target-range link-rewrite
+  planning.
+* `synapse-editor` — lossless document inspection, edit-plan preview/undo/redo,
+  atomic writes, external-change watch, exclusive note creation, namespace
+  rename, multi-file CAS backlink rewrite, and local attachment import.
+* `synapse-chart` — validated depth-2 local knowledge-graph rendering.
+
+==== Implemented MVP Scope (`0.1.0-alpha.6`) vs Deferred Scope
+
+[cols="2,4",options="header"]
+|===
+|Classification |Capabilities
+
+|Implemented (`7a29f53`)
+|Vault inventory & backlink navigation; 300 ms debounced private full-text
+search; lossless UTF-8 source editing with UTF-16 ↔ UTF-8 byte-range
+projection, undo/redo, conflict watch, and atomic save; native `QTextDocument`
+semantic preview; exclusive note creation (`Ctrl+N`); namespace-only rename
+(`F2`); explicit two-phase Rename and Rewrite Backlinks; bounded local
+attachment import (≤ 64 MiB); depth-2 local graph launch via `synapse-chart`;
+embedded 64-locale QRC catalog pipeline with complete `en_US` and RTL support.
+
+|Explicitly Outside Scope / Future Gates
+|Cloud synchronization, executable user plugins, mobile clients, AI/semantic
+recall, human-reviewed translations for the 63 non-`en_US` locales,
+`synapse-pkgbuilds` packaging, Synapse OS image composition, and future
+alignment with the workspace QML graphical plugin contract.
+|===
+
+=== Quality Goals
+
+[cols="1,2,4",options="header"]
+|===
+|Priority |Quality Goal |Motivation & Concrete Target
+
+|1
+|Data Integrity & Losslessness
+|Unedited UTF-8 bytes, BOMs, and CRLF/LF endings must remain bit-for-bit
+identical across edits and saves; every vault mutation must be CAS-bound to
+exact SHA-256 digests, never retried on ambiguous post-write receipts, and
+reconciled read-only.
+
+|2
+|Security & Fail-Closed Containment
+|Zero Markdown parsing, HTML/JS rendering, remote media, shell invocation, or
+direct vault writes inside the GUI. Every provider response must pass exact
+schema-major, exact-key, bound, and hash checks; timed-out or failed providers
+must have their entire process group terminated.
+
+|3
+|Backend Autonomy & Clean Removability
+|Removing `synapse-knowledge-gui` (or Qt/Wayland) must leave all CLI tools,
+SSH workflows, vaults, and derived indexes completely intact, with zero
+link-time coupling to private provider ABIs.
+
+|4
+|Deterministic Localization & Accessibility
+|All 89 UI prose IDs must map 1-to-1 to `en_US`, load deterministically across
+all 64 pinned release locales with `en_US` fallback and RTL widget mirroring,
+while keeping CLI `--help`/`--version` deterministic `C.UTF-8`.
+
+|5
+|Verifiable, Hardened Reproducibility
+|Build cleanly on `x86-64` baseline with `-Wall -Wextra -Wpedantic -Werror`,
+hardening flags (`_FORTIFY_SOURCE=3`, PIE, full RELRO, stack protector),
+reproducible `SOURCE_DATE_EPOCH` / prefix-map builds, and automated offscreen
+qualification against real provider binaries.
+|===
+
+=== Stakeholders
+
+[cols="2,2,4",options="header"]
+|===
+|Role |Contact / Owner |Expectations
+
+|Knowledge Author (Desktop User)
+|Synapse desktop users
+|Fast vault browsing and private search, lossless Markdown editing with live
+semantic preview, safe rename/backlink refactoring, attachment import, and
+local graph exploration without silent data loss.
+
+|CLI & SSH Vault Users
+|Synapse CLI maintainers
+|Independent `synapse-knowledge`, `synapse-doc`, `synapse-editor`, and
+`synapse-chart` tools that remain authoritative and unaffected if the GUI is
+absent or removed.
+
+|Synapse Workspace Maintainers
+|Repository maintainers (`AGENTS.md`)
+|Strict adherence to MIT licensing, 64-locale policy, exact-major JSON
+contracts, hardening/reproducibility gates, and clean separation of packaging
+(`synapse-pkgbuilds/synapse-knowledge-gui`).
+
+|Security & Qualification Reviewers
+|Release / QA reviewers
+|Fail-closed validation of hostile provider packets, non-retrying mutation
+semantics, whole-process-group teardown, and transparent distinction between
+offscreen CI checks and native Wayland visual acceptance.
+|===

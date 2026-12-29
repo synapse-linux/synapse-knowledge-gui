@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT
+[[section-deployment-view]]
+== Deployment View
+
+=== Infrastructure & Runtime Environments
+
+Synapse Knowledge GUI runs exclusively as an unprivileged single-user Linux
+desktop process (no root privileges, no background daemon, no listening sockets,
+and no network calls).
+
+.C4 Deployment View — Unprivileged Linux Desktop Session, Private Staging, and Isolated Provider Processes
+image::../../c4/images/04-deployment.svg[Deployment diagram showing unprivileged Linux user session hosting hardened synapse-knowledge-gui with embedded QRC 64-locale catalogs, private 0700 staging directories, isolated child process sessions for the four Synapse CLI providers, and local vault plus disposable cache storage,width=760]
+
+[cols="2,3,3",options="header"]
+|===
+|Environment |Display / Platform & Discovery |Purpose & Scope
+
+|Linux Desktop Workstation (Target Runtime)
+|Wayland or X11 via Qt 6 Widgets; desktop launcher
+`org.synapse.Knowledge.desktop`; provider resolution checks sibling executable
+next to `synapse-knowledge-gui` first, then `/usr/bin/<provider>`.
+|Interactive everyday browsing, private search, lossless note editing, semantic
+preview, refactoring, attachment import, and local graph viewing.
+
+|Offscreen Qualification / CI
+|`QT_QPA_PLATFORM=offscreen` with explicit test provider binaries passed via
+`SYNAPSE_KNOWLEDGE_TEST_*` env vars (`test-gui-session`) or CLI
+`--*-provider` flags (`tests/run_gui.sh`), plus bounded `--test-ready-timeout`,
+`--test-search`, and `--test-screenshot` harness options.
+|Automated contract, hostile-input, localization, non-retrying mutation, and
+process-group teardown verification. Does **not** substitute for native Wayland
+visual, HiDPI, or RTL acceptance.
+|===
+
+=== Installed Artifact Layout (`Makefile` `install` Target)
+
+[cols="3,4",options="header"]
+|===
+|Installed Path (under `$(DESTDIR)$(PREFIX)`, default `/usr`) |Artifact & Role
+
+|`bin/synapse-knowledge-gui`
+|Hardened `x86-64` PIE C++17 executable with embedded QRC `:/i18n/locales.txt`
+and all 64 compiled `.qm` catalogs.
+
+|`share/applications/org.synapse.Knowledge.desktop`
+|Freedesktop desktop entry (`Exec=synapse-knowledge-gui --vault %f`,
+`MimeType=inode/directory;`, `StartupWMClass=synapse-knowledge-gui`).
+
+|`share/synapse-knowledge-gui/i18n/synapse-knowledge_<locale>.qm`
+|All 64 compiled Qt message catalogs installed alongside the binary.
+
+|`share/doc/synapse-knowledge-gui/{README.md,CHANGELOG.md,architecture.md,json-contracts.md,localization.md}`
+|Installed reference documentation files.
+
+|`share/licenses/synapse-knowledge-gui/LICENSE`
+|MIT License text.
+|===
+
+=== Runtime Dependencies & External Storage Mapping
+
+* **Shared libraries:** Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`) and standard
+  Linux C/C++ runtime libraries.
+* **Authoritative peer executables (required at launch; startup exits with
+  code `2` if any is missing or non-executable):** `synapse-knowledge`,
+  `synapse-editor`, `synapse-doc`, and `synapse-chart`. `main()` exports
+  `SYNAPSE_KNOWLEDGE_DOC` to the resolved canonical `synapse-doc` executable so
+  `synapse-knowledge` uses the exact same Doc authority.
+* **Local storage boundaries:**
+  * User Markdown vault (`--vault <absolute-dir>`): opened read/write only by
+    `synapse-editor` and read-only by `synapse-knowledge` / `synapse-doc`.
+  * Disposable search/metadata cache (`$SYNAPSE_KNOWLEDGE_CACHE_HOME`): owned
+    exclusively by `synapse-knowledge`.
+  * Private staging (`planDirectory_`, `derivedDirectory_`): created per
+    session via `QTemporaryDir`, tightened to mode `0700`, storing transient
+    mode-`0600` files that are deleted after every provider callback.

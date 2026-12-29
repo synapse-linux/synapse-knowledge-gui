@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+[[section-glossary]]
+== Glossary
+
+[cols="2,5",options="header"]
+|===
+|Term |Definition
+
+|Authoritative Provider
+|One of the four independent external Synapse CLI executables (`synapse-knowledge`, `synapse-doc`, `synapse-editor`, `synapse-chart`) that owns parsing, indexing, searching, file mutation, or graph rendering outside the GUI process.
+
+|Attachment Collision Policy
+|Explicit user choice passed to `synapse-editor import-attachment`: `fail` (reject if destination already exists) or `deduplicate` (succeed without writing only if existing destination bytes match the exact SHA-256).
+
+|Base SHA-256 (CAS)
+|Hex-encoded 64-character lowercase SHA-256 digest of the last saved or loaded file bytes (`baseSha256_`), supplied to `synapse-editor` for Compare-and-Swap (`apply`, `rename`, `watch`, `rewrite-backlinks`) so concurrent external writes return exit code `3`.
+
+|Conflict Latch
+|The `conflicted_` state in `KnowledgeSession` triggered by `watch/v1` change detection, CAS exit code `3`, or malformed post-write receipts; makes the editor read-only and blocks writes until the user explicitly reloads.
+
+|Contentless Full-Text Search
+|Search executed solely by `synapse-knowledge search` over its disposable private index, returning bounded UTF-8 snippet/match ranges bound to note source SHA-256 without exposing raw SQLite files to the GUI.
+
+|Edit Plan (`synapse.editor.plan/v1`)
+|Bounded JSON file (≤ 8 MiB, ≤ 4,096 operations) stored in private `planDirectory_` containing `baseSha256` and ordered `replace`, `undo`, and `redo` operations evaluated by `synapse-editor apply`.
+
+|Exact-Major Contract
+|A versioned JSON protocol (e.g., `synapse.knowledge.notes/v1`) whose schema string, exact key set (`exactKeys()`), types, bounds, and aggregate counts must match strictly; unknown majors or extra keys fail closed.
+
+|Pinned Locale Manifest
+|The 64-entry CachyOS release locale list snapshotted in `gui/i18n/locales.txt` and embedded into QRC (`:/i18n/locales.txt`), paired with complete `en_US` and 63 generated unfinished fallback `.qm` catalogs.
+
+|Process-Group Teardown
+|Running each provider in its own POSIX session (`setsid()`) and sending `kill(-pgid, SIGKILL)` on completion, overflow, timeout, or object destruction so no child or grandchild process survives.
+
+|Source Projection
+|Exact bidirectional boundary mapping (`gui/source_projection.cpp`) between raw UTF-8 note bytes (including optional UTF-8 BOM and dominant `\r\n`/`\n` endings) and Qt's UTF-16 `QPlainTextEdit` display text.
+
+|Two-Phase Backlink Rewrite
+|The explicit **Rename and rewrite backlinks** workflow that pre-validates all backlinks via `synapse-doc`, runs `synapse-editor rename` (TX 1), dry-runs a canonical `backlink-rewrite-plan/v1`, and sends a single non-retrying `--write` (TX 2).
+
+|Vault
+|An absolute, non-symlink local directory passed via `--vault` containing user Markdown notes and optional attachments.
+
+|Vault-Relative Note ID
+|A safe, non-hidden, relative POSIX path ending in `.md` (≤ 64 segments, < 4,096 UTF-8 bytes, no leading `/`, dot-segments, or control chars) used as an opaque presentation identity without disclosing the vault root in contracts.
+|===

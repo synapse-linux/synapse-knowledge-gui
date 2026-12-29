@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+[[section-concepts]]
+== Crosscutting Concepts
+
+=== Security, Trust Boundaries & Input Validation
+
+All provider outputs, vault-relative IDs, search queries, note contents, and
+translations are treated as untrusted data:
+
+* **Zero shell / zero dynamic executable discovery from content:** Provider
+  binary paths come exclusively from host startup (`sibling` → `/usr/bin`, or
+  explicit CLI dev/test flags validated as absolute executable regular files).
+  Widgets, translations, and document text never construct provider paths,
+  argv strings, or vault mutations.
+* **Vault-relative path invariants:**
+  * `validRelativeId()` rejects empty strings, leading `/`, NUL or ASCII
+    control chars (`< 0x20`, `0x7f`), paths ≥ 4,096 UTF-8 bytes, depth > 64
+    segments, empty segments, hidden/dot segments (`.`-prefixed or `..`), and
+    names not ending in `.md`.
+  * `validAttachmentId()` applies the same traversal and control-char checks
+    while forbidding `.md` destinations.
+  * `sourcePath()` resolves cleaned paths strictly under `vaultPath_ + "/"`
+    after verifying the vault root itself is an absolute non-symlink directory.
+* **Exact-major & exact-key JSON contracts:** Every parser uses `exactKeys()`
+  so unknown extra keys, missing keys, unknown schema majors, non-integer
+  doubles, out-of-range counts, invalid SHA-256 digests, or mismatched
+  aggregate sums fail closed.
+* **Safe presentation without HTML/JS/media:** `QTextBrowser` sets
+  `openLinks(false)` and `openExternalLinks(false)`, and `renderDocumentPreview()`
+  populates `QTextDocument` via typed `QTextBlockFormat`/`QTextCharFormat`
+  calls only. Search snippets and note metadata project solely as plain text.
+* **Private staging hygiene:** `planDirectory_` and `derivedDirectory_` are
+  tightened to `0700`; files are created with `QIODevice::NewOnly` (except
+  reused `plan.json` truncated in place) and `0600` permissions, and unlinked
+  immediately after every provider result.
+
+=== Bounded Subprocess Execution & Resource Limits
+
+`gui/json_command.cpp` and `gui/session.cpp` enforce explicit ceilings on every
+child process and contract payload:
+
+[cols="3,2,3",options="header"]
+|===
+|Resource / Operation |Bound (`7a29f53`) |Failure Behavior
+
+|Provider process isolation
+|`setsid()` + `LC_ALL=C.UTF-8` / `LANG=C.UTF-8`
+|Whole-group `kill(-pgid, SIGKILL)` on completion, error, overflow, timeout, or destruction.
+
+|Provider stderr buffer
+|16 KiB
+|Truncated in memory; never causes unbounded growth.
+
+|General JSON stdout / Preview / Graph / Search / Receipt / Watch
+|70 MiB / 40 MiB / 32 MiB / 2 MiB / 64 KiB / 16 KiB
+|Immediate process-group kill with `output-too-large`.
+
+|Wall-clock timeouts
+|3 s (`watch`), 15 s (`inspect`, edit preview), 30 s (`save`, `present`, `chart`, `create`, `rename`, `backlink-preview`, `attachment`), 120 s (`knowledge` ops, `backlink-write`)
+|Immediate process-group kill with `timeout`.
+
+|Document & plan bounds
+|Note ≤ 16 MiB; edit plan ≤ 8 MiB & ≤ 4,096 ops; notes ≤ 32,768; references ≤ 65,536; preview ≤ 32,768 blocks / 262,144 runs / 256 KiB per text field; search query ≤ 256 bytes, limit 50, snippet ≤ 320 bytes; backlink rewrite ≤ 1,024 files, ≤ 4,096 replacements, ≤ 64 MiB aggregate; attachment ≤ 64 MiB
+|Rejected fail-closed before model update or write invocation.
+|===
+
+=== Lossless Encoding & Compare-and-Swap Concurrency
+
+* **Exact UTF-8 preservation:** `SourceProjection` (`gui/source_projection.cpp`)
+  keeps leading UTF-8 BOMs intact, infers dominant `\r\n` vs `\n` endings,
+  forbids NUL bytes and unpaired UTF-16 surrogates, and emits single-range
+  UTF-8 byte replacements so untouched bytes are never altered.
+* **Revision monotonicity:** Async callbacks guard against races using
+  monotonic counters (`loadRevision_`, `watchRevision_`, `previewRevision_`,
+  `graphRevision_`, `searchRevision_`, `createRevision_`, `renameRevision_`,
+  `attachmentRevision_`), dropping stale responses cleanly.
+* **Optimistic CAS & non-retrying safety:** Every write binds to `baseSha256`
+  (or `sourceSha256` / `planSha256`). Exit code `3` denotes a typed conflict.
+  Ambiguous post-write failures (crash, timeout, invalid JSON, receipt
+  mismatch) are **never** retried; the client latches conflict where applicable
+  and reconciles read-only via `synapse-knowledge index` or dry-run
+  `import-attachment --collision deduplicate`.
+
+=== Localization, RTL & Accessibility
+
+* **Pinned 64-locale catalog:** `gui/i18n/locales.txt` lists 64 unique IDs
+  including `en_US`. `gui/i18n/synapse-knowledge_en_US.ts` defines all **89**
+  stable `synapse.knowledge.*` IDs verified at commit `7a29f53` by
+  `tools/check-i18n.py`.
+* **Fallback & RTL:** `LocalizationManager` always installs `en_US` first and
+  overlays the active locale `.qm` from embedded QRC. Unknown/malformed locales
+  normalize to `en_US`. `KnowledgeWindow::retranslate()` sets
+  `Qt::RightToLeft` when `QLocale::textDirection()` is RTL and updates
+  `accessibleName` and buddy relationships on primary controls.
+* **Deterministic CLI:** `main.cpp` sets `LC_ALL=C.UTF-8` before parsing CLI
+  options so `--help` and `--version` are locale-invariant.
+
+=== Testability & Qualification Strategy
+
+* **Build-time i18n contract gate:** `python3 -B tools/check-i18n.py` verifies
+  ID parity between C++ sources and `en_US.ts`, `%N` placeholder parity, zero
+  unfinished `en_US` strings, and 64 unique locales.
+* **Offscreen Qt Test suite (`tests/test_gui_session.cpp`, 23 test slots):**
+  Exercises randomized `SourceProjection` byte preservation, all 64 locales,
+  real provider integrations (`synapse-knowledge`, `synapse-editor`,
+  `synapse-doc`, `synapse-chart`), and hostile/malformed contract rejection
+  without write retries.
+* **CLI & process-group smoke test (`tests/run_gui.sh`):** Validates
+  locale-invariant `--help`/`--version`, read-only vault SHA-256 invariance,
+  offscreen PNG rendering across `en_US`/`ar`/`unknown_LOCALE`/`it_IT`,
+  bounded `--test-search`, and grandchild elimination on provider timeout
+  (exit code `4`).

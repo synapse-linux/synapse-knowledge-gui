@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+[[section-quality-requirements]]
+== Quality Requirements
+
+=== Quality Tree
+
+Structured along **ISO/IEC 25010** software product quality characteristics
+mapped to the architecture of `synapse-knowledge-gui`:
+
+[source,text]
+----
+Synapse Knowledge GUI Quality (ISO/IEC 25010)
+├── Functional Suitability & Data Integrity
+│   ├── Lossless UTF-8 / BOM / CRLF byte preservation (source_projection.cpp)
+│   ├── Exact-major JSON v1 schema & aggregate validation (session.cpp)
+│   └── Separate namespace rename (F2) vs two-phase CAS backlink rewrite
+├── Security & Containment
+│   ├── Direct-argv QProcess under C.UTF-8 + setsid() whole-group SIGKILL
+│   ├── Zero Markdown/HTML/JS/remote-media evaluation in Qt
+│   ├── Private 0700 staging dirs / 0600 files; zero direct vault writes
+│   └── Hardened PIE / RELRO / FORTIFY=3 / stack-protector x86-64 binary
+├── Reliability & Recoverability
+│   ├── Optimistic CAS (baseSha256) & 1000 ms watch external-conflict latch
+│   └── Non-retrying post-write failure handling with read-only reconciliation
+├── Performance Efficiency & Responsiveness
+│   ├── Debounced editing (90 ms) & private FTS search (300 ms)
+│   └── Explicit stdout/stderr/payload/timeout bounds per provider call
+├── Usability, Localization & Accessibility
+│   ├── 64 pinned locales embedded in QRC with complete en_US fallback (89 IDs)
+│   ├── Native RTL layout mirroring & Qt accessible names / buddy labels
+│   └── Deterministic C.UTF-8 CLI --help / --version
+└── Maintainability & Portability
+    ├── Clean removability without affecting independent CLI providers
+    └── Reproducible builds (SOURCE_DATE_EPOCH, -f*-prefix-map)
+----
+
+=== Quality Scenarios
+
+[cols="2,3,3,3",options="header"]
+|===
+|Category |Stimulus & Environment |Expected Response |Measure
+
+|Functional Suitability (Losslessness)
+|User edits a note containing a UTF-8 BOM, mixed/CRLF endings, and multibyte Unicode characters in `QPlainTextEdit`, then saves or undoes/redoes.
+|`SourceProjection` aligns edits strictly to UTF-16/UTF-8 scalar boundaries and submits exact byte-range `replace` ops to `synapse-editor`. Unedited bytes remain bit-for-bit identical.
+|`randomizedSourceProjectionPreservesUneditedBytes` and `losslessEditUndoRedoSaveAndConflict` pass in offscreen `test-gui-session` against real `synapse-editor`.
+
+|Security (Fail-Closed Contracts)
+|A provider returns an unknown schema major, extra JSON key, mismatched SHA-256, out-of-range UTF-8 byte offset, or malformed post-write receipt.
+|Parser rejects the packet fail-closed; models are not corrupted; malformed write receipts latch conflict and never trigger an automatic write retry.
+|Hostile contract tests in `test-gui-session` (`hostileFullTextSearchContractsFailClosed`, `hostileDocPreviewPacketsFailClosed`, `hostileCreateReceiptsFailClosedWithoutRetry`, `hostileRenameReceiptsFailClosedWithoutRetry`, `hostileAttachmentReceiptsFailClosedWithoutWriteRetry`, `backlinkRewriteConflictsAndReceiptsFailClosedWithoutRetry`, `hostileChartReceiptsFailClosedAndRemoveGraphInput`, `malformedPostWriteReceiptForcesConflict`) all pass with 0 retries and 0 leaked temp files.
+
+|Security (Process Containment)
+|A provider hangs or spawns a background child process (`sleep 30 &`) past the timeout limit.
+|`JsonCommand` terminates the entire `setsid()` process group with `kill(-pgid, SIGKILL)` and exits cleanly.
+|`tests/run_gui.sh` slow-provider test exits with status `4` and verifies `kill -0 <grandchild>` fails (0 surviving grandchildren).
+
+|Reliability (Two-Phase Backlinks & Conflicts)
+|An external tool modifies the active note or a backlink source during editing or between TX 1 (rename) and TX 2 (backlink rewrite).
+|Watcher/CAS exit code `3` latches conflict or aborts TX 2 without altering any backlink file; no automatic retry occurs; Knowledge index reconciles visible state.
+|`renameAndBacklinksUsesDocAndEditorTransactions`, `backlinkRewriteConflictsAndReceiptsFailClosedWithoutRetry`, and `losslessEditUndoRedoSaveAndConflict` pass in `test-gui-session`.
+
+|Localization & Accessibility
+|Application launches under `en_US`, `ar`, `it_IT.UTF-8`, or an unknown locale (`unknown_LOCALE`).
+|CLI `--help`/`--version` stay byte-identical `C.UTF-8`; GUI loads all 64 pinned QRC catalogs with `en_US` fallback, mirrors layout for `ar`, and renders valid UI.
+|`python3 -B tools/check-i18n.py` passes (`89 IDs, 64 locales`, 0 unfinished `en_US`, 100% placeholder parity); `allPinnedLocalesLoadWithEnglishFallback` and `tests/run_gui.sh` pass with vault SHA-256 unchanged.
+
+|Security & Portability (Build Hardening)
+|Source is compiled via `make` on `x86-64` Linux with GCC or Clang.
+|Binary builds with zero warnings (`-Wall -Wextra -Wpedantic -Werror`), full RELRO, PIE, `_FORTIFY_SOURCE=3`, `-fstack-protector-strong`, `x86-64` baseline, and prefix-mapped reproducible QRC resources.
+|`make` succeeds cleanly with `Makefile` `BASE_CPPFLAGS`/`BASE_CXXFLAGS`/`BASE_LDFLAGS`/`REPRO_FLAGS` and `SOURCE_DATE_EPOCH`.
+|===

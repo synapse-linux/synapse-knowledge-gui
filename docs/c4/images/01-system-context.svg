@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-labelledby="title desc">
+  <title id="title">C4 Level 1 — System Context: Synapse Knowledge GUI</title>
+  <desc id="desc">System context diagram showing the Knowledge Author interacting with the unprivileged Synapse Knowledge GUI Qt 6 Widgets client, which delegates all parsing, indexing, searching, editing, writing, and graphing to four external Synapse CLI authorities operating on the local Markdown vault.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .header-bg { fill: #0f172a; }
+      .header-title { font: 700 16px "DejaVu Sans", Arial, sans-serif; fill: #f8fafc; }
+      .header-sub { font: 400 11px "DejaVu Sans", Arial, sans-serif; fill: #94a3b8; }
+      .box-person { fill: #1e3a5f; stroke: #0f2942; stroke-width: 1.5; rx: 8; }
+      .box-system { fill: #1d4ed8; stroke: #1e3a8a; stroke-width: 2; rx: 10; }
+      .box-ext { fill: #334155; stroke: #1e293b; stroke-width: 1.5; rx: 8; }
+      .box-store { fill: #475569; stroke: #334155; stroke-width: 1.5; rx: 8; }
+      .t-title { font: 700 13px "DejaVu Sans", Arial, sans-serif; fill: #ffffff; text-anchor: middle; }
+      .t-tag { font: 600 10px "DejaVu Sans", Arial, sans-serif; fill: #cbd5e1; text-anchor: middle; }
+      .t-body { font: 400 10.5px "DejaVu Sans", Arial, sans-serif; fill: #e2e8f0; text-anchor: middle; }
+      .edge { stroke: #475569; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .edge-accent { stroke: #1d4ed8; stroke-width: 1.8; fill: none; marker-end: url(#arrow-accent); }
+      .edge-lbl { font: 600 10px "DejaVu Sans", Arial, sans-serif; fill: #1e293b; }
+      .edge-sub { font: 400 9.5px "DejaVu Sans", Arial, sans-serif; fill: #475569; }
+      .legend-box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; rx: 6; }
+      .legend-txt { font: 400 10px "DejaVu Sans", Arial, sans-serif; fill: #334155; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="960" height="540"/>
+  <rect class="header-bg" width="960" height="52"/>
+  <text x="20" y="24" class="header-title">C4 Level 1 — System Context: Synapse Knowledge GUI</text>
+  <text x="20" y="42" class="header-sub">Unprivileged Qt 6 Widgets presentation client (0.1.0-alpha.6) · Zero parser, SQLite, or direct write authority</text>
+
+  <!-- Person: Knowledge Author -->
+  <rect x="24" y="196" width="164" height="122" class="box-person"/>
+  <circle cx="106" cy="222" r="14" fill="#e2e8f0"/>
+  <path d="M 88 248 Q 106 235 124 248" fill="#e2e8f0"/>
+  <text x="106" y="268" class="t-title">Knowledge Author</text>
+  <text x="106" y="283" class="t-tag">[Person]</text>
+  <text x="106" y="299" class="t-body">Browses, searches, edits,</text>
+  <text x="106" y="312" class="t-body">renames &amp; views vault</text>
+
+  <!-- Primary System: Synapse Knowledge GUI -->
+  <rect x="254" y="170" width="218" height="174" class="box-system"/>
+  <text x="363" y="198" class="t-title">Synapse Knowledge GUI</text>
+  <text x="363" y="214" class="t-tag">[Software System · C++17 / Qt 6 Widgets]</text>
+  <text x="363" y="238" class="t-body">Unprivileged desktop presentation</text>
+  <text x="363" y="253" class="t-body">client; validates exact-major JSON,</text>
+  <text x="363" y="268" class="t-body">maps UTF-16 ↔ UTF-8 byte ranges,</text>
+  <text x="363" y="283" class="t-body">renders native QTextDocument</text>
+  <text x="363" y="298" class="t-body">preview &amp; embeds 64 .qm locales.</text>
+  <text x="363" y="324" class="t-tag">Removable without affecting CLIs</text>
+
+  <!-- Arrow: Author -> GUI -->
+  <line x1="188" y1="257" x2="250" y2="257" class="edge-accent"/>
+  <text x="219" y="248" text-anchor="middle" class="edge-lbl">Desktop UI</text>
+  <text x="219" y="272" text-anchor="middle" class="edge-sub">Qt 6 Widgets</text>
+
+  <!-- Four External CLI Authorities -->
+  <rect x="556" y="72" width="206" height="86" class="box-ext"/>
+  <text x="659" y="96" class="t-title">synapse-knowledge</text>
+  <text x="659" y="111" class="t-tag">[External C17 CLI Authority]</text>
+  <text x="659" y="128" class="t-body">Vault notes, FTS5 search, index,</text>
+  <text x="659" y="143" class="t-body">backlinks &amp; depth-2 local graph</text>
+
+  <rect x="556" y="176" width="206" height="86" class="box-ext"/>
+  <text x="659" y="200" class="t-title">synapse-doc</text>
+  <text x="659" y="215" class="t-tag">[External CLI Authority]</text>
+  <text x="659" y="232" class="t-body">Markdown presentation blocks/runs</text>
+  <text x="659" y="247" class="t-body">&amp; semantic link-rewrite byte ranges</text>
+
+  <rect x="556" y="280" width="206" height="90" class="box-ext"/>
+  <text x="659" y="304" class="t-title">synapse-editor</text>
+  <text x="659" y="319" class="t-tag">[External Write Authority]</text>
+  <text x="659" y="336" class="t-body">Inspect, lossless plans, atomic write,</text>
+  <text x="659" y="351" class="t-body">create, rename, CAS backlinks, import</text>
+
+  <rect x="556" y="388" width="206" height="82" class="box-ext"/>
+  <text x="659" y="412" class="t-title">synapse-chart</text>
+  <text x="659" y="427" class="t-tag">[External Graph Viewer CLI]</text>
+  <text x="659" y="444" class="t-body">Validated local knowledge-graph</text>
+  <text x="659" y="459" class="t-body">layout and interactive viewer</text>
+
+  <!-- Edges: GUI -> 4 Authorities -->
+  <path d="M 472 212 C 512 212, 514 115, 552 115" class="edge"/>
+  <path d="M 472 242 C 512 242, 514 219, 552 219" class="edge"/>
+  <path d="M 472 276 C 512 276, 514 325, 552 325" class="edge"/>
+  <path d="M 472 312 C 512 312, 514 429, 552 429" class="edge"/>
+
+  <!-- Contract Label Callout -->
+  <rect x="478" y="238" width="70" height="44" fill="#f8fafc" stroke="#cbd5e1" rx="4"/>
+  <text x="513" y="253" text-anchor="middle" class="edge-lbl">Direct argv</text>
+  <text x="513" y="266" text-anchor="middle" class="edge-sub">JSON v1</text>
+  <text x="513" y="277" text-anchor="middle" class="edge-sub">C.UTF-8</text>
+
+  <!-- External Storage: Local Markdown Vault & Cache -->
+  <rect x="802" y="156" width="138" height="220" class="box-store"/>
+  <text x="871" y="190" class="t-title">Local Vault</text>
+  <text x="871" y="206" class="t-title">&amp; Cache</text>
+  <text x="871" y="224" class="t-tag">[Local Filesystem]</text>
+  <text x="871" y="250" class="t-body">User Markdown</text>
+  <text x="871" y="265" class="t-body">notes, attachments,</text>
+  <text x="871" y="280" class="t-body">&amp; disposable</text>
+  <text x="871" y="295" class="t-body">FTS5 cache index.</text>
+  <text x="871" y="325" class="t-tag">Never written</text>
+  <text x="871" y="339" class="t-tag">directly by Qt</text>
+
+  <!-- Edges: Authorities -> Local Vault -->
+  <path d="M 762 115 L 784 115 L 784 196 L 798 196" class="edge"/>
+  <path d="M 762 219 L 798 219" class="edge"/>
+  <path d="M 762 325 L 798 325" class="edge"/>
+  <path d="M 762 429 L 784 429 L 784 352 L 798 352" class="edge"/>
+
+  <!-- Legend -->
+  <rect x="24" y="484" width="916" height="40" class="legend-box"/>
+  <rect x="38" y="497" width="14" height="14" rx="3" fill="#1d4ed8"/>
+  <text x="58" y="508" class="legend-txt">System under documentation (Qt 6 Widgets)</text>
+  <rect x="310" y="497" width="14" height="14" rx="3" fill="#334155"/>
+  <text x="330" y="508" class="legend-txt">Independent Synapse CLI authority (bounded QProcess + setsid)</text>
+  <rect x="688" y="497" width="14" height="14" rx="3" fill="#475569"/>
+  <text x="708" y="508" class="legend-txt">Local Vault / Disposable Cache</text>
+</svg>

@@ -1,24 +1,52 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Synapse Knowledge GUI
 
-`Synapse Knowledge GUI` is the optional Qt 6 desktop client for the independent
-Synapse knowledge tools. It is a presentation process, not a Markdown, vault,
-index, graph or write authority.
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.1.0--alpha.6-informational)](CHANGELOG.md)
+[![Stack](https://img.shields.io/badge/C%2B%2B17-Qt%206%20Widgets-41cd52)](Makefile)
 
-The authoritative providers remain separate executables:
+Unprivileged C++17 **Qt 6 Widgets** desktop presentation client for the
+independent Synapse knowledge CLI tools. It is a thin presentation process
+with zero Markdown parser, SQLite index, graph layout engine, QML runtime, or
+direct file-write authority; removing it leaves all CLIs, SSH workflows, vaults,
+and derived indexes unaffected.
 
-- `synapse-knowledge`: C17 vault inventory, private contentless full-text search,
-  note metadata, backlinks and graph projection;
-- `synapse-doc`: Markdown presentation contracts;
-- `synapse-editor`: lossless preview, history, exclusive create/rename,
-  attachment import, multi-file backlink transactions, watch and explicit
-  atomic writes;
-- `synapse-chart`: validated graph layout and interactive rendering.
+## Key Features
 
-The GUI invokes those providers with bounded direct argument arrays and accepts
-only their exact-major JSON contracts. It can be removed without affecting any
-CLI, SSH workflow, vault or derived index.
+- **Bounded four-provider orchestration** — invokes `synapse-knowledge`,
+  `synapse-doc`, `synapse-editor`, and `synapse-chart` via direct-argv
+  `QProcess` in isolated process sessions (`C.UTF-8`), accepting only exact-major
+  JSON contracts.
+- **Vault inventory & debounced private search** — browses vault notes and
+  backlinks, and runs 300 ms debounced full-text queries (top 50 ranked results
+  with source-hash-bound plain-text snippets).
+- **Lossless source editing & live preview** — preserves exact UTF-8 bytes,
+  UTF-8 BOM, and dominant line endings via UTF-16 ↔ UTF-8 byte-range projection
+  (`source_projection.cpp`), paired with native `QTextDocument` semantic
+  preview from `synapse-doc` (no HTML/JavaScript or remote media).
+- **Atomic note & backlink workflows** — supports exclusive note creation
+  (`Ctrl+N`), namespace-only rename (`F2`), and two-phase **Rename and rewrite
+  backlinks** (Doc semantic validation → Editor rename → dry-run preview →
+  single non-retrying all-or-nothing CAS write).
+- **Bounded local attachment import & graphs** — imports local files up to
+  64 MiB through `synapse-editor` (`fail` or `deduplicate` collision policy,
+  no remote fetch or Markdown rewriting) and opens depth-2 local graphs in
+  `synapse-chart`.
+- **64-locale catalog pipeline with RTL support** — embeds 64 pinned `.qm`
+  catalogs via QRC (`en_US` complete with 89 stable IDs; 63 explicitly
+  unfinished development fallbacks pending human review).
 
-## Build
+## Quick Start
+
+### Prerequisites
+
+- C++17 compiler (GCC or Clang), `make`, `pkg-config`, Python 3
+- Qt 6 Core, Gui, Widgets, and Qt 6 build tools (`qmake6`, `moc`, `rcc`, `lrelease6`)
+- Qt 6 Test (required only for `make test`)
+- Authoritative provider binaries: `synapse-knowledge`, `synapse-editor`,
+  `synapse-doc`, and `synapse-chart`
+
+### Build, Test, and Run
 
 ```sh
 make
@@ -27,57 +55,36 @@ make test \
   EDITOR_BINARY=/path/to/synapse-editor \
   DOC_BINARY=/path/to/synapse-doc \
   CHART_BINARY=/path/to/synapse-chart
+./build/synapse-knowledge-gui --vault /path/to/vault
 ```
 
-Requirements are Qt 6 Core, Gui, Widgets and the Qt build tools. Qt Test is
-required only for tests.
+Production discovery resolves sibling executables next to the binary or
+`/usr/bin`. CLI `--*-provider` flags are for isolated development and
+qualification only.
 
-## Run
+## Documentation
 
-```sh
-./build/synapse-knowledge-gui --vault /absolute/path/to/vault
-```
+- **[User Manual](docs/usermanual/index.adoc)** — end-user guide for vault
+  navigation, private search, lossless editing, creation, renaming, backlink
+  rewriting, attachment import, local graphs, and troubleshooting.
+- **[Architecture (arc42)](docs/arc42/arc42-template.adoc)** — 12-section
+  architecture documentation with C4 diagrams, ADRs, ISO/IEC 25010 quality
+  requirements, technical risks, glossary, and appendices (detailed contracts,
+  localization status, changelog, and agent contract).
 
-Provider override options exist only for isolated development and qualification.
-Production discovery uses the installed sibling executable or `/usr/bin`.
+## Status & Scope
 
-## Security boundary
+Current maturity is **`0.1.0-alpha.6`** (incubation MVP). Cloud sync,
+executable plugins, mobile clients, AI/semantic recall, packaging, and OS image
+composition remain separate future products or acceptance gates.
 
-- Vault-relative IDs remain opaque presentation identities.
-- Provider output, search queries, source text and translations never become
-  executable input.
-- The client never parses Markdown or writes a note directly.
-- New-note bytes are staged only in a private temporary and published exclusively
-  by `synapse.editor.create/v1`; existing paths are never replaced.
-- Namespace-only rename delegates a clean current note to
-  `synapse.editor.rename/v1` with its exact base hash and never replaces a
-  destination.
-- The separate “Rename and rewrite backlinks” action first validates every
-  Knowledge backlink occurrence through Synapse Doc, then renames the note, dry
-  runs the exact Editor transaction and performs one all-or-nothing
-  `synapse.editor.backlink-rewrite/v1` write. A conflict changes no backlink
-  file; an ambiguous write is never retried and is reconciled through the
-  authoritative index.
-- Ambiguous rename results are never retried; the derived inventory is refreshed
-  and editing remains blocked until authoritative state is reloaded.
-- Local attachments are copied to a bounded private source snapshot and imported
-  only through `synapse.editor.attachment-import/v1` with an exact SHA-256 and
-  explicit fail/deduplicate policy. Qt never writes the vault destination.
-- Attachment import neither downloads remote content nor inserts or rewrites a
-  Markdown link. Ambiguous writes are reconciled read-only and never retried.
-- All provider processes have bounded output, timeouts and whole-group teardown.
-- Full-text results are exact-major packets with source-hash-bound snippet ranges;
-  the GUI neither opens SQLite nor implements a second search engine.
-- Preview uses native Qt text formatting without document HTML or remote media.
-- Graph input and preview snapshots are private temporary files removed after use.
+## Contributing
 
-Only `en_US` is production-complete in this incubation branch. The other 63
-pinned locale catalogs are explicit development fallbacks pending human review.
+Follow [AGENTS.md](AGENTS.md) and standard Git Flow (`feature/*` from
+`develop`). Validate C++17 strict builds, offscreen Qt tests, and localization
+(`python3 -B tools/check-i18n.py`) before submitting changes.
 
-The scoped Knowledge MVP includes saved-vault inventory/search, lossless source
-editing, semantic preview, graph delegation, exclusive create/rename, local
-attachment import and explicit multi-file backlink rewrite. Cloud sync,
-executable plugins, mobile clients and semantic/AI recall remain separate future
-products or gates.
+## License
 
-Packaging and Synapse OS composition are separate acceptance gates.
+First-party source and documentation are licensed under the MIT License; see
+[LICENSE](LICENSE).

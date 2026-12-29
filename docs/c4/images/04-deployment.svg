@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-labelledby="title desc">
+  <title id="title">C4 Deployment View — Linux Desktop Workstation &amp; Offscreen Qualification</title>
+  <desc id="desc">Deployment diagram showing the unprivileged Linux user session hosting the hardened synapse-knowledge-gui executable with embedded QRC 64-locale catalogs, private 0700 temporary staging directories, isolated child process sessions for the four Synapse CLI providers, and user-owned local vault and disposable cache storage.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <style>
+      .bg { fill: #f8fafc; }
+      .header-bg { fill: #0f172a; }
+      .header-title { font: 700 16px "DejaVu Sans", Arial, sans-serif; fill: #f8fafc; }
+      .header-sub { font: 400 11px "DejaVu Sans", Arial, sans-serif; fill: #94a3b8; }
+      .outer-node { fill: #f1f5f9; stroke: #475569; stroke-width: 1.8; rx: 10; }
+      .node-title { font: 700 12.5px "DejaVu Sans", Arial, sans-serif; fill: #0f172a; }
+      .node-sub { font: 400 10px "DejaVu Sans", Arial, sans-serif; fill: #475569; }
+      .host-node { fill: #eff6ff; stroke: #1d4ed8; stroke-width: 1.6; rx: 8; }
+      .stage-node { fill: #fefce8; stroke: #ca8a04; stroke-width: 1.5; rx: 8; }
+      .child-node { fill: #f8fafc; stroke: #334155; stroke-width: 1.5; rx: 8; }
+      .fs-node { fill: #ecfdf5; stroke: #047857; stroke-width: 1.5; rx: 8; }
+      .card-blue { fill: #1d4ed8; rx: 6; }
+      .card-slate { fill: #334155; rx: 6; }
+      .card-amber { fill: #b45309; rx: 6; }
+      .card-green { fill: #047857; rx: 6; }
+      .t-title { font: 700 11.5px "DejaVu Sans", Arial, sans-serif; fill: #ffffff; text-anchor: middle; }
+      .t-body { font: 400 9.8px "DejaVu Sans", Arial, sans-serif; fill: #e2e8f0; text-anchor: middle; }
+      .edge { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .edge-lbl { font: 600 9.5px "DejaVu Sans", Arial, sans-serif; fill: #1e293b; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="960" height="560"/>
+  <rect class="header-bg" width="960" height="52"/>
+  <text x="20" y="24" class="header-title">C4 Deployment View — Linux Desktop Session &amp; Isolated Provider Processes</text>
+  <text x="20" y="42" class="header-sub">x86-64 baseline · Hardened PIE/RELRO/FORTIFY=3 · Wayland/X11 runtime or QT_QPA_PLATFORM=offscreen CI</text>
+
+  <!-- Outer Deployment Node -->
+  <rect x="20" y="66" width="920" height="476" class="outer-node"/>
+  <text x="36" y="88" class="node-title">Deployment Node: Unprivileged Linux User Session (No root, no daemon, no network)</text>
+  <text x="36" y="104" class="node-sub">Display backend: Wayland / X11 (desktop) or QT_QPA_PLATFORM=offscreen (automated qualification) · Desktop entry: /usr/share/applications/org.synapse.Knowledge.desktop</text>
+
+  <!-- Left: GUI Host Process -->
+  <rect x="38" y="120" width="386" height="222" class="host-node"/>
+  <text x="52" y="142" class="node-title">GUI Host Process</text>
+  <text x="52" y="157" class="node-sub">/usr/bin/synapse-knowledge-gui (C++17 · Qt 6 Core, Gui, Widgets)</text>
+
+  <rect x="54" y="170" width="354" height="72" class="card-blue"/>
+  <text x="231" y="191" class="t-title">synapse-knowledge-gui Executable</text>
+  <text x="231" y="208" class="t-body">-march=x86-64 -mtune=generic · -D_FORTIFY_SOURCE=3</text>
+  <text x="231" y="223" class="t-body">-fstack-protector-strong · -Wl,-z,relro,-z,now · -pie</text>
+
+  <rect x="54" y="254" width="170" height="72" class="card-slate"/>
+  <text x="139" y="275" class="t-title">Embedded QRC :/i18n</text>
+  <text x="139" y="292" class="t-body">locales.txt (64 IDs)</text>
+  <text x="139" y="307" class="t-body">64 compiled .qm catalogs</text>
+
+  <rect x="238" y="254" width="170" height="72" class="card-slate"/>
+  <text x="323" y="275" class="t-title">Installed Share Assets</text>
+  <text x="323" y="292" class="t-body">/usr/share/synapse-knowledge-gui</text>
+  <text x="323" y="307" class="t-body">i18n/*.qm · docs · MIT LICENSE</text>
+
+  <!-- Bottom Left: Private Staging Directories -->
+  <rect x="38" y="362" width="386" height="162" class="stage-node"/>
+  <text x="52" y="384" class="node-title">Private Per-Session Staging (QTemporaryDir · mode 0700)</text>
+  <text x="52" y="399" class="node-sub">Files created O_EXCL / mode 0600 and unlinked after every provider result</text>
+
+  <rect x="54" y="414" width="170" height="92" class="card-amber"/>
+  <text x="139" y="434" class="t-title">planDirectory_</text>
+  <text x="139" y="451" class="t-body">• Edit plan.json (≤ 8 MiB)</text>
+  <text x="139" y="466" class="t-body">• create-*.md initial bytes</text>
+  <text x="139" y="481" class="t-body">• attachment-*.source</text>
+  <text x="139" y="496" class="t-body">  private copy (≤ 64 MiB)</text>
+
+  <rect x="238" y="414" width="170" height="92" class="card-amber"/>
+  <text x="323" y="434" class="t-title">derivedDirectory_</text>
+  <text x="323" y="451" class="t-body">• preview-*.md snapshots</text>
+  <text x="323" y="466" class="t-body">• backlink-doc-*.json</text>
+  <text x="323" y="481" class="t-body">• backlink-transaction-*.json</text>
+  <text x="323" y="496" class="t-body">• graph-*.json packets</text>
+
+  <!-- Right Top: Isolated Child Process Sessions -->
+  <rect x="470" y="120" width="452" height="222" class="child-node"/>
+  <text x="484" y="142" class="node-title">Isolated Child Process Sessions (Direct-argv QProcess + setsid())</text>
+  <text x="484" y="157" class="node-sub">Discovery: sibling executable next to binary → /usr/bin/&lt;tool&gt; (CLI overrides dev/test only)</text>
+
+  <rect x="486" y="172" width="204" height="68" class="card-slate"/>
+  <text x="588" y="193" class="t-title">/usr/bin/synapse-knowledge</text>
+  <text x="588" y="210" class="t-body">LC_ALL=C.UTF-8 · 120 s timeout</text>
+  <text x="588" y="225" class="t-body">notes, search, backlinks, graph, index</text>
+
+  <rect x="702" y="172" width="204" height="68" class="card-slate"/>
+  <text x="804" y="193" class="t-title">/usr/bin/synapse-doc</text>
+  <text x="804" y="210" class="t-body">LC_ALL=C.UTF-8 · 30 s timeout</text>
+  <text x="804" y="225" class="t-body">present (40 MiB cap), rewrite-links</text>
+
+  <rect x="486" y="254" width="204" height="72" class="card-slate"/>
+  <text x="588" y="275" class="t-title">/usr/bin/synapse-editor</text>
+  <text x="588" y="292" class="t-body">LC_ALL=C.UTF-8 · 3 s–120 s caps</text>
+  <text x="588" y="307" class="t-body">inspect, apply, watch, create,</text>
+  <text x="588" y="320" class="t-body">rename, backlinks, import-attachment</text>
+
+  <rect x="702" y="254" width="204" height="72" class="card-slate"/>
+  <text x="804" y="275" class="t-title">/usr/bin/synapse-chart</text>
+  <text x="804" y="292" class="t-body">LC_ALL=C.UTF-8 · 30 s timeout</text>
+  <text x="804" y="307" class="t-body">view (1 MiB receipt cap)</text>
+  <text x="804" y="320" class="t-body">Interactive local graph window</text>
+
+  <!-- Right Bottom: Local Filesystem -->
+  <rect x="470" y="362" width="452" height="162" class="fs-node"/>
+  <text x="484" y="384" class="node-title">Local Filesystem Storage (User-Owned)</text>
+  <text x="484" y="399" class="node-sub">GUI reads only explicitly chosen attachment source; never writes vault or SQLite directly</text>
+
+  <rect x="486" y="414" width="204" height="92" class="card-green"/>
+  <text x="588" y="436" class="t-title">Markdown Vault (--vault)</text>
+  <text x="588" y="454" class="t-body">Absolute non-symlink directory</text>
+  <text x="588" y="469" class="t-body">Markdown notes (.md) &amp;</text>
+  <text x="588" y="484" class="t-body">non-hidden attachments (mode 0600)</text>
+
+  <rect x="702" y="414" width="204" height="92" class="card-green"/>
+  <text x="804" y="436" class="t-title">Disposable Index Cache</text>
+  <text x="804" y="454" class="t-body">$SYNAPSE_KNOWLEDGE_CACHE_HOME</text>
+  <text x="804" y="469" class="t-body">Owned solely by synapse-knowledge</text>
+  <text x="804" y="484" class="t-body">Contentless FTS5 + metadata index</text>
+
+  <!-- Arrows -->
+  <line x1="231" y1="342" x2="231" y2="358" class="edge"/>
+  <line x1="424" y1="230" x2="466" y2="230" class="edge"/>
+  <text x="445" y="218" text-anchor="middle" class="edge-lbl">QProcess</text>
+  <text x="445" y="246" text-anchor="middle" class="edge-lbl">JSON v1</text>
+  <path d="M 424 446 L 446 446 L 446 290 L 466 290" class="edge"/>
+  <line x1="588" y1="342" x2="588" y2="410" class="edge"/>
+  <line x1="794" y1="342" x2="794" y2="410" class="edge"/>
+</svg>

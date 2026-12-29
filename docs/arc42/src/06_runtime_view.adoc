@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT
+[[section-runtime-view]]
+== Runtime View
+
+The diagram below captures the two most architecturally significant mutation
+and preview sequences; the subsections that follow summarize all six key
+runtime scenarios implemented in `7a29f53`.
+
+.C4 Dynamic / Runtime View — Lossless Edit/Save and Two-Phase Rename & Backlink Rewrite
+image::../../c4/images/03-runtime-flows.svg[Runtime sequence diagram showing Flow A for debounced lossless editing, Doc preview, and atomic Editor save, and Flow B for two-phase Rename and Rewrite Backlinks with non-retrying CAS transactions,width=760]
+
+=== Scenario 1 — Vault Startup and Initial Readiness
+
+1. `main()` validates the absolute `--vault` path and canonical executables for
+   all four providers, initializes `LocalizationManager`, constructs
+   `KnowledgeSession` and `KnowledgeWindow`, and invokes `session.openVault()`.
+2. `KnowledgeSession` verifies the vault path is an absolute non-symlink
+   directory and invokes `synapse-knowledge notes <vault> --allow-invalid
+   --format json` (120 s timeout, 70 MiB cap).
+3. On valid `synapse.knowledge.notes/v1`, `NoteModel` is populated and the
+   preferred (or first) note is opened via `synapse-editor inspect <path>
+   --format json` (15 s timeout). Its SHA-256 and byte length must match the
+   `notes/v1` record; otherwise `source-stale` is reported and load fails closed.
+4. `projectEditorSource()` projects raw UTF-8 to UTF-16 for `QPlainTextEdit`,
+   then `KnowledgeSession` concurrently kicks off:
+   * `synapse-knowledge backlinks` (background, `affectsBusy=false`);
+   * `synapse-doc present` on a private `0600` snapshot in `derivedDirectory_`
+     (30 s timeout, 40 MiB cap);
+   * `synapse-editor watch --base-sha256 <sha> --timeout-ms 1000` (3 s runner
+     timeout, self-rescheduling on `changed=false`).
+5. `initialLoadFinished(true)` fires only after `notes/v1`, `document/v1`, and
+   the first `presentation/v1` all validate (or immediately on an empty vault).
+
+=== Scenario 2 — Lossless Edit, Live Semantic Preview, and Atomic Save
+
+1. Typing in `QPlainTextEdit` starts a 90 ms single-shot `editTimer_`. When it
+   fires (or immediately if the user clicks Save while pending),
+   `KnowledgeWindow` calls `session.stageDisplayText()`.
+2. `buildEditorReplacement()` diffs `displayText_` vs requested text on aligned
+   UTF-16/UTF-8 scalar boundaries and appends a `replace` operation to
+   `operations_` (bounded at 4,096 ops and 8 MiB plan JSON).
+3. `KnowledgeSession` writes `plan.json` (mode `0600`) in `planDirectory_` and
+   invokes `synapse-editor apply <path> --plan <plan> --format json` (dry-run,
+   15 s timeout). A valid `synapse.editor.result/v1` updates `currentRaw_`,
+   `currentSha256_`, `displayText_`, `undoDepth_`, `redoDepth_`, and `dirty_`,
+   then triggers a coalesced `synapse-doc present` preview snapshot (removing
+   the snapshot file on completion).
+4. Explicit Save (`Ctrl+S`) increments `watchRevision_` and runs
+   `synapse-editor apply --plan <plan> --write` (30 s timeout). On exit code `3`
+   or malformed post-write receipt, `setConflict()` blocks further edits/saves
+   until reload. On valid `wrote=true`, base state resets, watcher restarts, and
+   `synapse-knowledge index` refreshes the disposable index followed by
+   `loadNotes()`.
+
+=== Scenario 3 — Debounced Private Full-Text Search
+
+1. Typing in `#vaultSearch` starts a 300 ms single-shot `searchTimer_` (clearing
+   the field immediately cancels the timer and reverts the list view to
+   `NoteFilterProxy`).
+2. `searchVault()` rejects NUL bytes, ASCII control characters, or queries
+   exceeding 256 UTF-8 bytes. Valid queries coalesce via `searchRevision_` /
+   `searchPending_` and run `synapse-knowledge search <vault> <query> --limit
+   50 --allow-invalid --format json` (2 MiB cap, 120 s timeout).
+3. `parseSearch()` verifies exact echoed `query`, matching `vaultSha256`,
+   `limit == 50`, sequential `rank` (`1..returned`), every result matching an
+   existing `NoteModel` identity/hash/size/status, snippet length ≤ 320 UTF-8
+   bytes, and UTF-8 boundary alignment for `matchStartByte`/`matchEndByte`.
+   Snippets render solely as plain text inside `SearchResultModel`.
+
+=== Scenario 4 — Two-Phase Rename and All-or-Nothing CAS Backlink Rewrite
+
+1. Enabled only when the current note is clean, non-conflicted, and has 1 to
+   4,096 saved backlinks across ≤ 1,024 files (aggregate ≤ 64 MiB).
+2. **Pre-Rename Validation (Zero Vault Mutations):** `KnowledgeSession` freezes
+   the saved backlinks, opens each referencing note through `synapse-editor
+   inspect` (verifying hash/size match `notes/v1`), writes a private
+   `synapse.doc.link-rewrite-plan/v1` with deterministic target spellings
+   (vault-root stem for wikilinks/embeds; relative path for Markdown/image
+   links), and runs `synapse-doc rewrite-links`. Every returned preimage, UTF-8
+   boundary, and post-edit SHA-256 is verified locally; any mismatch aborts
+   before rename.
+3. **Transaction 1 (Namespace Rename):** `synapse-editor rename <vault> <src>
+   <dst> --base-sha256 <sha> --write` (30 s timeout, 64 KiB cap). A typed
+   conflict (`exitCode == 3`) aborts cleanly; an ambiguous receipt latches
+   conflict and reconciles the index without retrying.
+4. **Transaction 2 (All-or-Nothing CAS Backlink Rewrite):** After Transaction 1
+   returns valid `renamed=true`, `KnowledgeSession` runs a dry-run
+   `synapse-editor rewrite-backlinks <vault> --plan <tx-plan>` (30 s timeout)
+   verifying `planSha256`, lexicographical file order, base/result hashes, and
+   replacement counts. Only on exact preview match does it invoke **one**
+   `--write` request (120 s timeout). The temp plan is removed in all paths,
+   conflicts/uncertain receipts are never retried, and `synapse-knowledge
+   index` reconciles visible vault state (preferring `destinationId`, falling
+   back to `sourceId`).
+
+=== Scenario 5 — Bounded Local Attachment Import & Non-Retrying Reconciliation
+
+1. User selects a local regular non-symlink file (≤ 64 MiB), a non-hidden
+   non-`.md` vault-relative destination, and collision policy (`fail` or
+   `deduplicate`).
+2. `prepareAttachmentSource()` copies the local file in 1 MiB chunks into a
+   private `0600` file in `planDirectory_` while computing its SHA-256.
+3. `KnowledgeSession` runs a mandatory dry-run `synapse-editor
+   import-attachment` (30 s timeout, 64 KiB cap). If dry-run reports
+   `deduplicated=true`, the import completes without writing. Otherwise it sends
+   one `--write` request.
+4. A typed collision (`exitCode == 3`) fails immediately without retry. Any
+   ambiguous post-write outcome (other than `start-failed`) triggers **only** a
+   read-only dry-run `import-attachment --collision deduplicate` reconciliation
+   against the same private bytes before removing the temp copy; the original
+   import still emits `attachmentImported(false, ...)`. Knowledge indexes are
+   not refreshed because attachments are not Markdown notes.
+
+=== Scenario 6 — External Conflict Latching & Process-Group Teardown
+
+* **External Conflict:** `synapse-editor watch` polls for 1,000 ms against
+  `baseSha256_`. If `changed=true`, watch errors, or `apply` returns exit code
+  `3`, `setConflict()` sets `conflicted_=true`, makes `QPlainTextEdit`
+  read-only, displays the warning banner, and blocks Save/Create/Rename/Import/Graph
+  until the user reloads.
+* **Timeout / Destruction Teardown:** Every `JsonCommand` runs its provider
+  inside `setsid()`. On timeout, stdout overflow, normal completion, error, or
+  `~JsonCommand()`, `terminateProcessGroup()` sends `kill(-pgid, SIGKILL)` so
+  no provider grandchild can survive (verified in `tests/run_gui.sh`).
